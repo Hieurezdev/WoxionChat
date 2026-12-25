@@ -174,8 +174,13 @@ def list_files(request):
         if not user:
             return render(request, 'OCRfeature/file_list.html', {'files': []})
             
-        files = FileUploadService.get_user_files(user, limit=50)
-        return render(request, 'OCRfeature/file_list.html', {'files': files})
+        files = FileUploadService.describe_files(FileUploadService.get_user_files(user))
+        return render(request, 'OCRfeature/file_list.html', {
+            'user': user,
+            'files': files,
+            'counts': FileUploadService.count_by_status(files),
+            'total_docs': len(files),
+        })
     except Exception as e:
         logger.error(f"Error listing files: {e}")
         messages.error(request, f'Lỗi tải danh sách file: {str(e)}')
@@ -210,7 +215,9 @@ def file_detail(request, file_id):
             ocr_results = []
         
         return render(request, 'OCRfeature/file_detail.html', {
+            'user': user,
             'file': uploaded_file,
+            'overview': FileUploadService.describe_files([uploaded_file])[0],
             'ocr_results': ocr_results
         })
     except UploadedFile.DoesNotExist:
@@ -411,9 +418,12 @@ def api_upload_file(request):
             file_obj=file_obj
         )
         
+        overview = FileUploadService.describe_files([uploaded_file])[0]
         return JsonResponse({
             'success': True,
             'file_id': str(uploaded_file.id),
+            'status': overview.status,
+            'processing_error': overview.error,
             'title': uploaded_file.title,
             'filename': uploaded_file.filename,
             'size': uploaded_file.file_size

@@ -55,6 +55,35 @@
                 {% endif %}
             </div>
 
+            {% if form.role %}
+            <div class="form-row-2col">
+                <div class="form-group">
+                    <label class="form-label" for="id_role">Role</label>
+                    {{ form.role }}
+                    {% if form.role.errors %}
+                        <div class="form-error-text">{{ form.role.errors.0 }}</div>
+                    {% endif %}
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="id_permissions">Permissions (comma separated)</label>
+                    {{ form.permissions }}
+                    {% if form.permissions.errors %}
+                        <div class="form-error-text">{{ form.permissions.errors.0 }}</div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="id_is_active">{{ form.is_active }} Active account</label>
+                {% if form.is_active.errors %}
+                    <div class="form-error-text">{{ form.is_active.errors.0 }}</div>
+                {% endif %}
+            </div>
+            {% endif %}
+            {% if form.non_field_errors %}
+                <div class="form-error-text">{{ form.non_field_errors.0 }}</div>
+            {% endif %}
+
             <div class="settings-card-actions" style="margin-top: 24px;">
                 <a href="{% url 'users_management' %}" class="btn-link-muted" style="text-decoration: none;">Cancel</a>
                 <button type="submit" class="btn-primary-yellow">
@@ -70,7 +99,7 @@
 {% block extra_js %}
 <script>
 document.addEventListener('DOMContentLoaded', function() {
-    const inputs = document.querySelectorAll('input[type="text"], input[type="email"]');
+    const inputs = document.querySelectorAll('input[type="text"], input[type="email"], select, textarea');
     inputs.forEach(i => i.classList.add('form-control-warm'));
 });
 </script>

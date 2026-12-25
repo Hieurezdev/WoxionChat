@@ -102,6 +102,17 @@ cp .env.example .env
 # Then manually edit `.env` with your API keys and settings
 ```
 
+`MONGODB_ATLAS_DB` must be set. Django stores the document chunks in this database and the
+agenticRAG service searches it. The Atlas Search indexes below must exist in the same database:
+
+| Collection | Vector index | Text index |
+|---|---|---|
+| `user_documents_chunking` | `vector_search_on_users` (filter field `uploader_username`) | `text_search_on_users` |
+| `admin_documents_chunking` | `vector_search_admin` | `text_search_admin` (field `content`) |
+
+`RERANKER_MODEL` selects the reranker (default `BAAI/bge-reranker-v2-m3`, downloaded on first use).
+Set it to an empty value to turn reranking off.
+
 ### 5. Initialize Database
 
 ```bash
@@ -127,6 +138,31 @@ Then access: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
 - **WebSocket API**: For real-time chat functionality  
 - **Document Upload**: OCR feature accessible through web UI  
 - **Voice Mode**: Text-to-speech enabled response on demand
+
+---
+
+## 🔎 Document Question Answering
+
+1. **Upload:** OCR → Markdown → chunks that follow headings, tables and pages → BGE-M3 embeddings.
+2. **Question:** one LLM call turns a follow-up into a standalone question (skipped without history).
+3. **Search:** vector and keyword search on user and admin documents, merged by rank, then reranked
+   to the 10 best passages. Weak results trigger one more search with other phrasings.
+   Each passage is sent with the ones before and after it. A document of up to about 20 pages is
+   sent whole when the question names it, or says "this document" (the latest upload).
+   The limits are constants in `agenticRAG/retrieval.py`; lower them for an LLM with a small context.
+4. **Answer:** streamed by `POST /chat/chat/stream`, with `[n]` citations and the cited passages as `sources`.
+
+Rebuild the chunks of all stored documents after a chunking change:
+
+```bash
+python manage.py reindex_documents
+```
+
+Measure retrieval quality on your own questions (format described in the script):
+
+```bash
+python -m testing.evaluate_retrieval questions.jsonl
+```
 
 ---
 

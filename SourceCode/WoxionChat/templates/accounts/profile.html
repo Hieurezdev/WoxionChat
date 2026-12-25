@@ -47,10 +47,6 @@
                     <div class="profile-avatar-large user-avatar" style="font-size: 1.5rem;">
                         {{ user.username|slice:":1"|upper }}
                     </div>
-                    <div class="photo-actions">
-                        <button type="button" class="btn-sm-outline" onclick="alert('Photo upload dialog');">Change photo</button>
-                        <button type="button" class="btn-link-muted" onclick="alert('Photo removed');">Remove</button>
-                    </div>
                 </div>
 
                 <!-- Profile Form -->
@@ -61,23 +57,23 @@
                     <div class="form-row-2col">
                         <div class="form-group">
                             <label class="form-label" for="profileFirstName">First name</label>
-                            <input type="text" id="profileFirstName" class="form-control-warm" value="{{ user.first_name|default:'Amara' }}" required>
+                            <input type="text" id="profileFirstName" class="form-control-warm" value="{{ user.first_name|default:'' }}" required>
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="profileLastName">Last name</label>
-                            <input type="text" id="profileLastName" class="form-control-warm" value="{{ user.last_name|default:'Okafor' }}">
+                            <input type="text" id="profileLastName" class="form-control-warm" value="{{ user.last_name|default:'' }}">
                         </div>
                     </div>
 
                     <div class="form-row-2col">
                         <div class="form-group">
                             <label class="form-label" for="profileUsername">Username</label>
-                            <input type="text" id="profileUsername" class="form-control-warm" value="{{ user.username|default:'amara.okafor' }}" readonly style="opacity: 0.8; cursor: not-allowed;">
+                            <input type="text" id="profileUsername" class="form-control-warm" value="{{ user.username }}" readonly style="opacity: 0.8; cursor: not-allowed;">
                             <span class="form-help-text">Usernames can't be changed.</span>
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="profileEmail">Email</label>
-                            <input type="email" id="profileEmail" class="form-control-warm" value="{{ user.email|default:'amara@northwind.co' }}" required>
+                            <input type="email" id="profileEmail" class="form-control-warm" value="{{ user.email|default:'' }}" required>
                         </div>
                     </div>
 
@@ -155,17 +151,6 @@
 
                 <div class="settings-toggle-row">
                     <div class="toggle-info">
-                        <h5>Open Context panel by default</h5>
-                        <p>Show selected documents beside the chat on wide screens.</p>
-                    </div>
-                    <label class="toggle-switch">
-                        <input type="checkbox" id="toggleContextOpen" checked onchange="handleInterfaceChange('context_open', this.checked)">
-                        <span class="toggle-slider"></span>
-                    </label>
-                </div>
-
-                <div class="settings-toggle-row">
-                    <div class="toggle-info">
                         <h5>Message density</h5>
                         <p>Spacing between chat messages.</p>
                     </div>
@@ -181,7 +166,7 @@
                 <h3 class="settings-section-title">Session</h3>
                 <div class="session-info-row">
                     <div class="session-text">
-                        Signed in as <strong>{{ user.email|default:user.username }}</strong> • since today, 09:12
+                        Signed in as <strong>{{ user.email|default:user.username }}</strong>
                     </div>
                     <a href="{% url 'logout' %}" class="btn-signout">
                         <i class="fas fa-sign-out-alt"></i>
@@ -237,25 +222,20 @@ async function handleProfileSubmit(e) {
             body: JSON.stringify({ first_name, last_name, email })
         });
         const data = await res.json();
-        alertBox.style.display = 'flex';
         if (res.ok) {
-            alertBox.className = 'woxion-alert success';
-            alertBox.innerHTML = '<i class="fas fa-check-circle"></i> Profile updated successfully!';
+            showAlertBox(alertBox, 'success', 'Profile updated successfully!');
         } else {
-            alertBox.className = 'woxion-alert error';
-            alertBox.innerHTML = `<i class="fas fa-exclamation-triangle"></i> ${data.error || 'Failed to update profile.'}`;
+            showAlertBox(alertBox, 'error', data.error || 'Failed to update profile.');
         }
     } catch (err) {
-        alertBox.style.display = 'flex';
-        alertBox.className = 'woxion-alert error';
-        alertBox.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Error connecting to server.';
+        showAlertBox(alertBox, 'error', 'Error connecting to server.');
     }
 }
 
 async function handlePasswordSubmit(e) {
     e.preventDefault();
     const alertBox = document.getElementById('passwordAlertBox');
-    const old_password = document.getElementById('currentPassword').value;
+    const current_password = document.getElementById('currentPassword').value;
     const new_password1 = document.getElementById('newPassword').value;
     const new_password2 = document.getElementById('confirmPassword').value;
 
@@ -271,22 +251,18 @@ async function handlePasswordSubmit(e) {
                 'Content-Type': 'application/json',
                 'X-CSRFToken': getCookie('csrftoken')
             },
-            body: JSON.stringify({ old_password, new_password1, new_password2 })
+            body: JSON.stringify({ current_password, new_password1, new_password2 })
         });
         const data = await res.json();
-        alertBox.style.display = 'flex';
         if (res.ok && data.success) {
-            alertBox.className = 'woxion-alert success';
-            alertBox.innerHTML = '<i class="fas fa-check-circle"></i> ' + (data.message || 'Password changed successfully!');
+            showAlertBox(alertBox, 'success', data.message || 'Password changed successfully!');
             document.getElementById('passwordForm').reset();
         } else {
-            alertBox.className = 'woxion-alert error';
-            alertBox.innerHTML = `<i class="fas fa-exclamation-triangle"></i> ${data.message || data.error || 'Password update failed.'}`;
+            const fieldErrors = Object.values(data.errors || {}).flat().join(' ');
+            showAlertBox(alertBox, 'error', fieldErrors || data.message || data.error || 'Password update failed.');
         }
     } catch (err) {
-        alertBox.style.display = 'flex';
-        alertBox.className = 'woxion-alert error';
-        alertBox.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Error connecting to server.';
+        showAlertBox(alertBox, 'error', 'Error connecting to server.');
     }
 }
 

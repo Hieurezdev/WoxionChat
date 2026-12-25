@@ -25,6 +25,7 @@ from rest_framework.permissions import IsAuthenticated
 import requests
 import os
 from pymongo import MongoClient
+from pymongo.errors import PyMongoError
 
 
 logger = logging.getLogger(__name__)
@@ -193,49 +194,22 @@ def dashboard_view(request):
         total_users = 0
         active_sessions = 0
 
-    user_files = []
-    total_docs = 0
-    ready_docs = 0
-    processing_docs = 0
-    uploaded_docs = 0
-    failed_docs = 0
+    from OCRfeature.services import FileUploadService
     try:
-        from OCRfeature.models import UploadedFile
-        from OCRfeature.services import OCRResultFactory
-        user_files_qs = UploadedFile.objects(uploader_id=str(user.id), is_active=True).order_by('-uploaded_at')
-        total_docs = user_files_qs.count()
-        user_files = list(user_files_qs[:5])
-        for f in user_files_qs:
-            status = 'uploaded'
-            try:
-                results = OCRResultFactory.get_results_for_source_file(str(f.id))
-                if results and len(results) > 0:
-                    status = results[0].status
-            except Exception:
-                status = 'uploaded'
-            
-            if status in ['completed', 'ready']:
-                ready_docs += 1
-            elif status in ['processing', 'pending']:
-                processing_docs += 1
-            elif status == 'failed':
-                failed_docs += 1
-            else:
-                uploaded_docs += 1
-    except Exception as e:
-        logger.warning(f"Error fetching user files in dashboard: {e}")
-    
+        documents = FileUploadService.describe_files(FileUploadService.get_user_files(user))
+    except PyMongoError as e:
+        logger.error(f"Error fetching user files in dashboard: {e}")
+        messages.error(request, 'Không tải được danh sách tài liệu.')
+        documents = []
+
     context = {
         'user': user,
         'total_users': total_users,
         'active_sessions': active_sessions,
         'dashboard_type': 'user',
-        'user_files': user_files,
-        'total_docs': total_docs,
-        'ready_docs': ready_docs,
-        'processing_docs': processing_docs,
-        'uploaded_docs': uploaded_docs,
-        'failed_docs': failed_docs,
+        'documents': documents[:5],
+        'total_docs': len(documents),
+        'counts': FileUploadService.count_by_status(documents),
     }
     return render(request, 'accounts/dashboard.html', context)
 
@@ -648,43 +622,7 @@ def chat_view(request):
 def chat_advanced_view(request):
     """Trang chat nâng cao"""
     user = get_current_user(request)
-    
-    # Check if there's a file to load
-    file_id = request.GET.get('file_id')
-    file_content = None
-    file_title = None
-    
-    if file_id:
-        try:
-            # Import OCRfeature models
-            from OCRfeature.models import UploadedFile, OCRResult
-            
-            # Get the uploaded file
-            uploaded_file = UploadedFile.objects.get(id=file_id, uploader_id=str(user.id))
-            
-            # Get the latest OCR result using source_file
-            ocr_result = OCRResult.objects(source_file=str(uploaded_file.id)).order_by('-created_at').first()
-            
-            if ocr_result and ocr_result.is_successful:
-                file_content = ocr_result.get_markdown_content()
-                file_title = uploaded_file.title
-            else:
-                # File is being processed
-                file_title = uploaded_file.title
-                file_content = "File đang được xử lý OCR, vui lòng đợi..."
-                
-        except Exception as e:
-            logger.error(f"Error loading file for chat: {e}")
-            file_content = f"Lỗi tải file: {str(e)}"
-    
-    context = {
-        'user': user,
-        'file_id': file_id,
-        'file_content': file_content,
-        'file_title': file_title
-    }
-    
-    return render(request, 'accounts/chat_advanced.html', context)
+    return render(request, 'accounts/chat_advanced.html', {'user': user})
 
 
 @csrf_exempt
@@ -1601,7 +1539,8 @@ def admin_feedback_view(request):
             'feedbacks': [],
             'total_feedbacks': 0
         }
-        return render(request, 'accounts/admin_feedback.html', context)
+
+    return render(request, 'accounts/admin_feedback.html', context)
 
 
 @login_required

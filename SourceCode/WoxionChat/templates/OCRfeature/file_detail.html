@@ -18,9 +18,9 @@
         </div>
 
         <div style="display: flex; align-items: center; gap: 10px;">
-            <a href="{% url 'chat_advanced' %}?file_id={{ file.id }}" class="btn-primary-yellow">
+            <a href="{% url 'chat_advanced' %}" class="btn-primary-yellow">
                 <i class="fas fa-comment"></i>
-                <span>Chat with file</span>
+                <span>Open chat</span>
             </a>
             <a href="{% url 'OCRfeature:download_file' file.id %}" class="btn-card-outline" style="width: auto; margin-top: 0;">
                 <i class="fas fa-download"></i>
@@ -38,17 +38,7 @@
         <div class="woxion-card">
             <div class="card-header-row">
                 <h3 class="card-title" style="font-size: 1.1rem;">Extracted Content (OCR / Text)</h3>
-                {% if ocr_results %}
-                <span class="status-pill ready">
-                    <span class="status-dot-green"></span>
-                    <span>Completed</span>
-                </span>
-                {% else %}
-                <span class="status-pill processing">
-                    <i class="fas fa-spinner fa-spin" style="font-size: 0.7rem;"></i>
-                    <span>Pending OCR</span>
-                </span>
-                {% endif %}
+                {% include 'OCRfeature/partials/status_pill.html' with status=overview.status %}
             </div>
 
             {% if ocr_results %}
@@ -134,8 +124,8 @@
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const markdownEl = document.getElementById('ocrMarkdownContent');
-    if (markdownEl && marked) {
-        markdownEl.innerHTML = marked.parse(markdownEl.textContent.trim());
+    if (markdownEl) {
+        markdownEl.innerHTML = renderMarkdown(markdownEl.textContent.trim());
     }
 });
 </script>

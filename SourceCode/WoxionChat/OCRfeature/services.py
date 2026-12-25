@@ -1,11 +1,14 @@
 import os
 import base64
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, List
 from django.conf import settings
-from .models import UploadedFile, OCRResultFactory
+from .models import AdminOCRResult, OCRResultFactory, UploadedFile, UserOCRResult
 from accounts.models import User
+from SemanticChunking.models import AdminDocumentChunking, UserDocumentChunking
+from SemanticChunking.services import index_document
 from mistralai.models import OCRResponse
 import io
 from mistralai import Mistral
@@ -13,6 +16,7 @@ from mistralai import DocumentURLChunk
 import logging
 import re
 import docx
+from docx.table import Table
 from io import BytesIO
 
 import asyncio
@@ -27,6 +31,14 @@ class MistralAI:
     @property
     def chat(self):
         return self.mistral_client.chat
+
+@dataclass(frozen=True)
+class FileOverview:
+    file: UploadedFile
+    status: str  # "uploaded" | "processing" | "ready" (searchable in chat) | "failed"
+    chunk_count: int
+    error: str
+
 
 class FileUploadService:
     
@@ -69,6 +81,9 @@ class FileUploadService:
     def delete_file(uploaded_file: UploadedFile):
         try:
             file_id = uploaded_file.id
+            # Remove the chunks first, otherwise chat keeps answering from a deleted file.
+            for model in (AdminDocumentChunking, UserDocumentChunking):
+                model.objects(source_file=str(file_id)).delete()
             uploaded_file.delete()
             logger.info(f"File deleted successfully: {file_id}")
         except Exception as e:
@@ -121,6 +136,50 @@ class FileUploadService:
             queryset = queryset[:limit]
         return list(queryset)
 
+    @staticmethod
+    def describe_files(files: List[UploadedFile]) -> List[FileOverview]:
+        """Add the processing status and chunk count to files, with a fixed number of queries."""
+        file_ids = [str(uploaded_file.id) for uploaded_file in files]
+        results = []
+        chunk_counts: Dict[str, int] = {}
+        for ocr_model, chunk_model in (
+            (AdminOCRResult, AdminDocumentChunking),
+            (UserOCRResult, UserDocumentChunking),
+        ):
+            results += ocr_model.objects(source_file__in=file_ids).only(
+                'source_file', 'status', 'error_message', 'created_at'
+            )
+            for row in chunk_model.objects.aggregate([
+                {'$match': {'source_file': {'$in': file_ids}}},
+                {'$group': {'_id': '$source_file', 'count': {'$sum': 1}}},
+            ]):
+                chunk_counts[row['_id']] = chunk_counts.get(row['_id'], 0) + row['count']
+        latest = {result.source_file: result for result in sorted(results, key=lambda r: r.created_at)}
+
+        overviews = []
+        for uploaded_file, file_id in zip(files, file_ids):
+            result = latest.get(file_id)
+            chunk_count = chunk_counts.get(file_id, 0)
+            status = 'uploaded'
+            if result and result.status in ('processing', 'failed'):
+                status = result.status
+            elif chunk_count:
+                status = 'ready'
+            overviews.append(FileOverview(
+                file=uploaded_file,
+                status=status,
+                chunk_count=chunk_count,
+                error=(result.error_message or '') if status == 'failed' else '',
+            ))
+        return overviews
+
+    @staticmethod
+    def count_by_status(overviews: List[FileOverview]) -> Dict[str, int]:
+        counts = {'ready': 0, 'processing': 0, 'uploaded': 0, 'failed': 0}
+        for overview in overviews:
+            counts[overview.status] += 1
+        return counts
+
 class OCRProcessingService:
     """Service xử lý OCR với Mistral AI - PURE STATIC METHODS"""
     @staticmethod
@@ -143,11 +202,13 @@ class OCRProcessingService:
             # Run async processing in sync context
             result = asyncio.run(OCRProcessingService._process_file_async(uploaded_file, mistral_api_key))
             
-            # Lưu kết quả
-            ocr_result.mark_as_success(
-                result_data=result,
-                raw_markdown=result.get('markdown_content', '')
-            )
+            # "completed" means searchable in chat, so index before marking success.
+            # The text is stored first: if indexing fails it can be re-indexed without OCR.
+            ocr_result.raw_markdown = result.get('markdown_content', '')
+            ocr_result.save()
+            OCRProcessingService._index_file(uploaded_file, ocr_result.raw_markdown)
+
+            ocr_result.mark_as_success(result_data=result, raw_markdown=ocr_result.raw_markdown)
             
         except Exception as e:
             logger.error(f"Error processing file {uploaded_file.id}: {e}")
@@ -155,6 +216,33 @@ class OCRProcessingService:
             raise
         
         return ocr_result
+
+    @staticmethod
+    def _index_file(uploaded_file: UploadedFile, markdown_text: str) -> int:
+        uploader = uploaded_file.uploader
+        if not uploader:
+            raise ValueError("Không thể xác định uploader của file")
+        return asyncio.run(index_document(
+            markdown_text=markdown_text,
+            source_file=str(uploaded_file.id),
+            title=uploaded_file.title,
+            uploader_username=uploader.username,
+            role=uploader.role,
+        ))
+
+    @staticmethod
+    def reindex_file(uploaded_file: UploadedFile) -> int:
+        """Rebuild the chunks of a file from its latest stored text, without running OCR again."""
+        for model in (AdminOCRResult, UserOCRResult):
+            result = model.objects(
+                source_file=str(uploaded_file.id), raw_markdown__nin=[None, ""]
+            ).order_by('-created_at').first()
+            if result:
+                chunk_count = OCRProcessingService._index_file(uploaded_file, result.raw_markdown)
+                if result.status == 'failed':
+                    result.mark_as_success(result_data=result.result_data, raw_markdown=result.raw_markdown)
+                return chunk_count
+        raise ValueError(f"Tài liệu '{uploaded_file.title}' chưa có nội dung OCR để xử lý.")
 
     @staticmethod
     async def _process_file_async(uploaded_file: UploadedFile, mistral_api_key: str) -> Dict[str, Any]:
@@ -175,17 +263,13 @@ class OCRProcessingService:
                 Misai, file_content, filename
             )
         elif file_extension == '.txt':
-            result = await OCRProcessingService._process_text_with_mistral_async(
-                Misai, file_content, filename
-            )
+            result = OCRProcessingService._extract_text(file_content, filename)
         elif file_extension == '.pdf':
             result = await OCRProcessingService._process_pdf_with_mistral_async(
                 Misai, file_content, filename
             )
         elif file_extension == '.docx':
-            result = await OCRProcessingService._process_docx_with_mistral_async(
-                Misai, file_content, filename
-            )
+            result = OCRProcessingService._extract_docx(file_content, filename)
         else:
             raise ValueError(f"Unsupported file type: {file_extension}")
         
@@ -492,77 +576,50 @@ class OCRProcessingService:
 
     @staticmethod
     async def _process_pdf_with_mistral_async(Misa: MistralAI, file_content: bytes, filename: str) -> Dict[str, Any]:
-        """Async version of PDF processing with Mistral OCR API directly"""
-        logger.info("Process pdf with mistral async ...")
+        """OCR the whole PDF in one request (Mistral accepts up to 1,000 pages)."""
+        client = Misa.mistral_client
         try:
-            # Check page count first
-            page_count = OCRProcessingService._get_pdf_page_count(file_content)
-            # If more than 20 pages, use chunking
-            logger.info(f"page count = {page_count}")
-            if page_count > 20:
-                logger.info(f"PDF {filename} has {page_count} pages (>20), using chunked processing")
-                return await OCRProcessingService._process_pdf_chunks_async(Misa, file_content, filename)
-            
-            # For smaller PDFs, process normally
-            # Upload file to Mistral for OCR processing
-            uploaded_file = Misa.mistral_client.files.upload(
+            uploaded_file = client.files.upload(
                 file={
                     "file_name": Path(filename).stem,
                     "content": file_content,
                 },
                 purpose="ocr",
             )
-            
-            # Get signed URL for processing
-            signed_url = Misa.mistral_client.files.get_signed_url(
-                file_id=uploaded_file.id, 
-                expiry=1
-            )
-            logger.info("Making pdf_response ....")
-            # Process PDF with Mistral OCR
-            pdf_response = Misa.mistral_client.ocr.process(
-                model="mistral-ocr-latest", 
-                document=DocumentURLChunk(document_url=signed_url.url), 
-            )
-            logger.info("Successfully made")
-            # Extract markdown content from OCR response
-            all_markdowns = []
-            for page in pdf_response.pages:
-                if page.markdown and page.markdown.strip():
-                    all_markdowns.append(page.markdown)
-            
-            # Combine all pages
-            combined_content = f"# PDF: {filename}\n\n" + "\n\n---\n\n".join(all_markdowns)
-
-            # Check if OCR result is too large - idea from OCR_example.py
-            estimated_tokens = len(combined_content) // 4
-            if estimated_tokens > 100000:  # If OCR result is very large
-                logger.info(f"PDF OCR result for {filename} is large ({estimated_tokens} estimated tokens), using text chunking")
-                return await OCRProcessingService._process_large_content_in_chunks(
-                    Misa, combined_content, filename, "pdf"
-                )
-            
-            # Clean up the uploaded file from Mistral
             try:
-                Misa.mistral_client.files.delete(file_id=uploaded_file.id)
-            except Exception as e:
-                logger.warning(f"Could not delete uploaded file from Mistral: {e}")
-            
-            result = {
-                "file_type": "pdf",
-                "filename": filename,
-                "markdown_content": combined_content,
-                "structured_content": {
-                    "pages_processed": len(pdf_response.pages),
-                    "processing_model": "mistral-ocr-latest"
-                }
-            }
-            return result
-            
+                signed_url = client.files.get_signed_url(file_id=uploaded_file.id, expiry=1)
+                pdf_response = client.ocr.process(
+                    model="mistral-ocr-latest",
+                    document=DocumentURLChunk(document_url=signed_url.url),
+                )
+            finally:
+                try:
+                    client.files.delete(file_id=uploaded_file.id)
+                except Exception as e:
+                    logger.warning(f"Could not delete uploaded file from Mistral: {e}")
         except Exception as e:
+            # The image fallback only reads the first 20 pages.
+            page_count = OCRProcessingService._get_pdf_page_count(file_content)
+            if not 0 < page_count <= 20:
+                raise
             logger.error(f"Error processing PDF with Mistral OCR API (async): {e}")
-            # Fallback to sync method if async fails
             return OCRProcessingService._process_pdf_with_mistral_fallback(Misa, file_content, filename)
+
+        # The chunker reads the "## Trang N" lines to keep the page of each passage.
+        pages = [
+            f"## Trang {page.index + 1}\n\n{page.markdown}"
+            for page in pdf_response.pages
+            if page.markdown and page.markdown.strip()
+        ]
+        return {
+            "file_type": "pdf",
+            "filename": filename,
+            "markdown_content": "\n\n".join(pages),
+            "structured_content": {
+                "pages_processed": len(pdf_response.pages),
+                "processing_model": "mistral-ocr-latest"
+            }
+        }
 
     @staticmethod
     async def _process_image_with_mistral_async(mistral_client: MistralAI, file_content: bytes, filename: str) -> Dict[str, Any]:
@@ -608,213 +665,62 @@ class OCRProcessingService:
         return result
 
     @staticmethod
-    async def _process_text_with_mistral_async(mistral_client: MistralAI, file_content: bytes, filename: str) -> Dict[str, Any]:
-        """Async version of text processing with Mistral AI"""
+    def _extract_text(file_content: bytes, filename: str) -> Dict[str, Any]:
+        """Plain text is kept as is: no LLM call, no output-token limit."""
         try:
             text_content = file_content.decode('utf-8')
         except UnicodeDecodeError:
-            try:
-                text_content = file_content.decode('latin-1')
-            except:
-                text_content = file_content.decode('utf-8', errors='ignore')
-        
-        # Check if content is too large - idea from OCR_example.py
-        estimated_tokens = len(text_content) // 4
-        if estimated_tokens > 100000:  # If too large, use chunked processing
-            logger.info(f"Text file {filename} is large ({estimated_tokens} estimated tokens), using chunked processing")
-            return await OCRProcessingService._process_large_content_in_chunks(
-                mistral_client, text_content, filename, "text"
-            )
-        
-        ocr_response = mistral_client.chat.complete(
-            model="mistral-large-latest",
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"Hãy định dạng nội dung văn bản này thành markdown có cấu trúc với tiêu đề, danh sách và formatting phù hợp để cải thiện khả năng đọc nhưng vẫn giữ nguyên toàn bộ nội dung gốc. Nếu văn bản là tiếng Việt thì giữ nguyên tiếng Việt, nếu là ngôn ngữ khác thì giữ nguyên:\n\n{text_content}"
-                }
-            ],
-            max_tokens=8000,
-            temperature=0.1
-        )
-        
-        markdown_content = ocr_response.choices[0].message.content if ocr_response and ocr_response.choices else ''
-        
-        result = {
+            text_content = file_content.decode('latin-1')
+
+        return {
             "file_type": "text",
             "filename": filename,
-            "markdown_content": markdown_content,
-            "structured_content": {
-                "type": "text_formatting_async",
-                "processing_model": "mistral-large-latest"
-            }
+            "markdown_content": text_content,
+            "structured_content": {"type": "text_extraction", "processing_model": "none"}
         }
-        
-        return result
 
     @staticmethod
-    async def _process_docx_with_mistral_async(misa: MistralAI, file_content: bytes, filename: str) -> Dict[str, Any]:
-        """Async version of DOCX processing with Mistral AI"""    
-        logger.info(f"Starting async DOCX processing for file: {filename}")
-        
-        try:
-            # Create a BytesIO object from file content
-            logger.debug(f"Creating BytesIO stream for {filename}, content size: {len(file_content)} bytes")
-            doc_stream = BytesIO(file_content)
-            
-            # Load the document
-            logger.debug(f"Loading DOCX document: {filename}")
-            doc = docx.Document(doc_stream)
-            logger.info(f"Successfully loaded DOCX document: {filename}")
-            
-            # Extract text from all paragraphs
-            text_content = []
-            paragraph_count = 0
-            for paragraph in doc.paragraphs:
-                if paragraph.text.strip():
-                    text_content.append(paragraph.text)
-                    paragraph_count += 1
-            
-            logger.debug(f"Extracted {paragraph_count} paragraphs from {filename}")
-            
-            # Extract text from tables
-            table_count = 0
-            table_rows_count = 0
-            for table in doc.tables:
-                table_count += 1
-                for row in table.rows:
-                    row_text = []
-                    for cell in row.cells:
-                        if cell.text.strip():
-                            row_text.append(cell.text.strip())
-                    if row_text:
-                        text_content.append(" | ".join(row_text))
-                        table_rows_count += 1
-            
-            logger.debug(f"Extracted {table_count} tables with {table_rows_count} rows from {filename}")
-            
-            # Combine all text
-            full_text = "\n\n".join(text_content)
-            logger.info(f"Combined text content length: {len(full_text)} characters for {filename}")
-            
-            if not full_text.strip():
-                logger.error(f"No text content found in DOCX file: {filename}")
-                raise ValueError("No text content found in DOCX file")
-            
-            # Check if content is too large - idea from OCR_example.py
-            estimated_tokens = len(full_text) // 4
-            logger.debug(f"Estimated tokens for {filename}: {estimated_tokens}")
-            
-            if estimated_tokens > 100000:  # If too large, use chunked processing
-                logger.info(f"DOCX file {filename} is large ({estimated_tokens} estimated tokens), using chunked processing")
-                return await OCRProcessingService._process_large_content_in_chunks(
-                    misa, full_text, filename, "docx"
-                )
-            
-            # Process with Mistral AI to format as markdown
-            logger.info(f"Starting Mistral AI processing for {filename}")
-            
-            ocr_response = misa.chat.complete(
-                model="mistral-large-latest",
-                messages=[
-                    {
-                        "role": "user",
-                        "content": f"Hãy định dạng nội dung DOCX này thành markdown có cấu trúc với tiêu đề, danh sách, bảng và formatting phù hợp. Giữ nguyên toàn bộ nội dung và ngôn ngữ gốc:\n\n{full_text}"
-                    }
-                ],
-                max_tokens=4000,
-                temperature=0.1
-            )
+    def _extract_docx(file_content: bytes, filename: str) -> Dict[str, Any]:
+        """Convert DOCX to Markdown locally, keeping headings, lists and tables in order."""
+        doc = docx.Document(BytesIO(file_content))
+        blocks = []
+        for item in doc.iter_inner_content():
+            if isinstance(item, Table):
+                rows = [
+                    "| " + " | ".join(
+                        " ".join(cell.text.split()).replace("|", "\\|") for cell in row.cells
+                    ) + " |"
+                    for row in item.rows
+                ]
+                if rows:
+                    separator = "|" + " --- |" * len(item.columns)
+                    blocks.append("\n".join([rows[0], separator, *rows[1:]]))
+                continue
 
-            logger.info(f"Mistral AI processing completed for {filename}")
-            
-            markdown_content = ocr_response.choices[0].message.content if ocr_response and ocr_response.choices else full_text
-            
-            if markdown_content == full_text:
-                logger.warning(f"Mistral AI returned original text (possible API issue) for {filename}")
-            else:
-                logger.info(f"Mistral AI successfully processed content for {filename}, markdown length: {len(markdown_content)}")
-            
-            result = {
-                "file_type": "docx",
-                "filename": filename,
-                "markdown_content": markdown_content,
-                "structured_content": {
-                    "type": "docx_extraction_async",
-                    "processing_model": "mistral-large-latest",
-                    "paragraphs_count": len([p for p in doc.paragraphs if p.text.strip()]),
-                    "tables_count": len(doc.tables)
-                }
-            }
-            
-            logger.info(f"Successfully completed async DOCX processing for {filename}")
-            logger.debug(f"Result structure: {result['structured_content']}")
-            
-            return result
-            
-        except Exception as e:
-            logger.error(f"Error in async DOCX processing for {filename}: {str(e)}", exc_info=True)
-            raise
+            text = item.text.strip()
+            if not text:
+                continue
+            style = item.style.name if item.style else ""
+            heading = re.match(r"(?:Heading (\d)|Title)", style)
+            if heading:
+                text = "#" * min(int(heading.group(1) or 1), 6) + " " + " ".join(text.split())
+            elif style.startswith("List"):
+                text = f"- {text}"
+            blocks.append(text)
 
-    @staticmethod
-    async def _process_large_content_in_chunks(mistral_client: MistralAI, content: str, filename: str, file_type: str) -> Dict[str, Any]:
-        """Process large content in chunks to avoid token limits - inspired by OCR_example.py"""
-        logger.info(f"Processing large {file_type} content in chunks for {filename}")
-        
-        # Split content into chunks based on length
-        max_chunk_size = 50000  # characters per chunk
-        chunks = []
-        
-        for i in range(0, len(content), max_chunk_size):
-            chunk = content[i:i + max_chunk_size]
-            chunks.append(chunk)
-        
-        processed_chunks = []
-        
-        # Process each chunk
-        for i, chunk in enumerate(chunks):
-            logger.info(f"Processing chunk {i+1}/{len(chunks)} for {filename}")
-            
-            try:
-                ocr_response = mistral_client.chat.complete(
-                    model="mistral-large-latest",
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": f"Hãy định dạng và làm sạch nội dung văn bản này thành markdown có cấu trúc tốt. Giữ nguyên toàn bộ nội dung và ngôn ngữ gốc:\n\n{chunk}"
-                        }
-                    ],
-                    max_tokens=4000,
-                    temperature=0.1
-                )
-                
-                chunk_markdown = ocr_response.choices[0].message.content if ocr_response and ocr_response.choices else chunk
-                processed_chunks.append(f"## Phần {i+1}\n\n{chunk_markdown}")
-                
-                # Small delay between chunks
-                await asyncio.sleep(0.5)
-                
-            except Exception as e:
-                logger.warning(f"Error processing chunk {i+1}: {e}")
-                # Fallback to raw content
-                processed_chunks.append(f"## Phần {i+1}\n\n{chunk}")
-        
-        # Combine all chunks
-        combined_content = f"# {filename} (Xử lý theo chunks)\n\n**Ghi chú:** Tài liệu lớn đã được chia thành {len(chunks)} phần để xử lý.\n\n---\n\n" + "\n\n---\n\n".join(processed_chunks)
-        
-        result = {
-            "file_type": file_type,
+        if not blocks:
+            raise ValueError("No text content found in DOCX file")
+
+        return {
+            "file_type": "docx",
             "filename": filename,
-            "markdown_content": combined_content,
+            "markdown_content": "\n\n".join(blocks),
             "structured_content": {
-                "type": f"{file_type}_large_chunked",
-                "processing_method": "large_content_chunking",
-                "chunks_processed": len(chunks),
-                "processing_model": "mistral-large-latest"
+                "type": "docx_extraction",
+                "processing_model": "none",
+                "tables_count": len(doc.tables)
             }
         }
-        
-        return result
 
     @staticmethod
     def get_processing_status(ocr_result_id: str) -> Dict[str, Any]:
@@ -876,347 +782,3 @@ class OCRProcessingService:
         except Exception as e:
             logger.warning(f"Could not determine PDF page count: {e}")
             return 0
-
-    @staticmethod
-    async def _process_pdf_chunks_async(mistral_client: MistralAI, file_content: bytes, filename: str, max_pages_per_chunk: int = 20) -> Dict[str, Any]:
-        """Process large PDF in chunks asynchronously with improved error handling"""
-        logger.info("Processing pdf chunk async ...")
-        try:
-            # First, try to get total page count
-            total_pages = OCRProcessingService._get_pdf_page_count(file_content)
-            logger.info(f"PDF {filename} has {total_pages} pages, processing in chunks of {max_pages_per_chunk}")
-            
-            if total_pages <= max_pages_per_chunk:
-                # If small enough, process normally
-                return await OCRProcessingService._process_pdf_with_mistral_async(mistral_client, file_content, filename)
-            
-            # Split PDF into chunks and process each chunk
-            chunks = []
-            for start_page in range(1, total_pages + 1, max_pages_per_chunk):
-                end_page = min(start_page + max_pages_per_chunk - 1, total_pages)
-                chunk_info = {
-                    'start_page': start_page,
-                    'end_page': end_page,
-                    'chunk_number': len(chunks) + 1
-                }
-                chunks.append(chunk_info)
-            
-            logger.info(f"Split PDF into {len(chunks)} chunks")
-            
-            # Process chunks with improved error handling and retry logic
-            semaphore = asyncio.Semaphore(2)  # Reduced from 3 to 2 for better stability
-            chunk_results = []
-            
-            async def process_chunk_with_retry(chunk_info, max_retries=3):
-                async with semaphore:
-                    for attempt in range(max_retries):
-                        try:
-                            # Add delay between attempts
-                            if attempt > 0:
-                                delay = min(2 ** attempt, 10)  # Exponential backoff, max 10 seconds
-                                logger.info(f"Retrying chunk {chunk_info['chunk_number']}, attempt {attempt + 1} after {delay}s delay")
-                                await asyncio.sleep(delay)
-                            
-                            # Add small delay between chunks to avoid overwhelming the API
-                            await asyncio.sleep(0.5)
-                            
-                             # Create chunk-specific filename
-                            chunk_filename = f"{Path(filename).stem}_chunk_{chunk_info['chunk_number']}_pages_{chunk_info['start_page']}-{chunk_info['end_page']}.pdf"
-                            
-                            # Process the chunk using Mistral OCR API
-                            chunk_result = await OCRProcessingService._process_pdf_chunk_with_mistral(
-                                mistral_client, file_content, chunk_filename, 
-                                chunk_info['start_page'], chunk_info['end_page']
-                            )
-                            
-                            chunk_result['chunk_info'] = chunk_info
-                            logger.info(f"Successfully processed chunk {chunk_info['chunk_number']}")
-                            return chunk_result
-                            
-                        except Exception as e:
-                            logger.warning(f"Attempt {attempt + 1} failed for chunk {chunk_info['chunk_number']}: {e}")
-                            if attempt == max_retries - 1:  # Last attempt
-                                logger.error(f"All {max_retries} attempts failed for chunk {chunk_info['chunk_number']}")
-                                return {
-                                    'chunk_info': chunk_info,
-                                    'error': str(e),
-                                    'markdown_content': f"# Lỗi xử lý chunk {chunk_info['chunk_number']}\n\nKhông thể xử lý trang {chunk_info['start_page']}-{chunk_info['end_page']} sau {max_retries} lần thử: {str(e)}"
-                                }
-                            # Continue to next attempt
-                            
-                # Should not reach here
-                return {
-                    'chunk_info': chunk_info,
-                    'error': 'Unknown error',
-                    'markdown_content': f"# Lỗi không xác định chunk {chunk_info['chunk_number']}\n\nKhông thể xử lý trang {chunk_info['start_page']}-{chunk_info['end_page']}"
-                }
-            
-            # Process chunks in smaller batches to avoid overwhelming the API
-            batch_size = 3
-            all_chunk_results = []
-            
-            for i in range(0, len(chunks), batch_size):
-                batch_chunks = chunks[i:i + batch_size]
-                logger.info(f"Processing batch {i//batch_size + 1}: chunks {[c['chunk_number'] for c in batch_chunks]}")
-                
-                # Process batch
-                batch_tasks = [process_chunk_with_retry(chunk) for chunk in batch_chunks]
-                batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)
-                all_chunk_results.extend(batch_results)
-                
-                # Add delay between batches
-                if i + batch_size < len(chunks):
-                    await asyncio.sleep(2)
-            
-            # Combine results
-            all_content = []
-            successful_chunks = 0
-            failed_chunks = 0
-            
-            for i, result in enumerate(all_chunk_results):
-                if isinstance(result, Exception):
-                    logger.error(f"Chunk {i+1} failed with exception: {result}")
-                    all_content.append(f"# Chunk {i+1} - Lỗi xử lý\n\n```\nLỗi: {str(result)}\n```")
-                    failed_chunks += 1
-                elif 'error' in result:
-                    all_content.append(result['markdown_content'])
-                    failed_chunks += 1
-                else:
-                    chunk_info = result['chunk_info']
-                    chunk_content = f"# Phần {chunk_info['chunk_number']} (Trang {chunk_info['start_page']}-{chunk_info['end_page']})\n\n{result.get('markdown_content', '')}"
-                    all_content.append(chunk_content)
-                    successful_chunks += 1
-            
-            # Check if too many chunks failed, use fallback
-            failure_rate = failed_chunks / len(chunks)
-            if failure_rate > 0.5:  # If more than 50% chunks failed
-                logger.warning(f"High failure rate ({failure_rate:.2%}), attempting fallback processing")
-                return await OCRProcessingService._process_pdf_with_fallback_chunking(mistral_client, file_content, filename)
-            
-            # Combine all chunks
-            combined_content = f"# PDF: {filename} (Xử lý theo chunks)\n\n**Tổng quan:**\n- Tổng số trang: {total_pages}\n- Số chunks: {len(chunks)}\n- Chunks thành công: {successful_chunks}\n- Chunks thất bại: {failed_chunks}\n- Tỷ lệ thành công: {successful_chunks/len(chunks):.1%}\n\n---\n\n" + "\n\n---\n\n".join(all_content)
-            
-            result = {
-                "file_type": "pdf",
-                "filename": filename,
-                "markdown_content": combined_content,
-                "structured_content": {
-                    "type": "pdf_ocr_chunked",
-                    "processing_method": "mistral_ocr_chunked_improved",
-                    "total_pages": total_pages,
-                    "chunks_processed": len(chunks),
-                    "successful_chunks": successful_chunks,
-                    "failed_chunks": failed_chunks,
-                    "success_rate": successful_chunks/len(chunks),
-                    "processing_model": "mistral-large-latest"
-                }
-            }
-            
-            return result
-            
-        except Exception as e:
-            logger.error(f"Error in chunked PDF processing: {e}")
-            # Fallback to regular processing
-            return await OCRProcessingService._process_pdf_with_mistral_async(mistral_client, file_content, filename)
-
-    @staticmethod
-    async def _process_pdf_chunk_with_mistral(mistral_client: MistralAI, file_content: bytes, chunk_filename: str, start_page: int, end_page: int) -> Dict[str, Any]:
-        """Process a specific page range of PDF with Mistral OCR API"""
-        uploaded_file_id = None
-        try:
-            # Validate mistral_client
-            if not mistral_client or not mistral_client.mistral_client:
-                raise ValueError("Mistral client is not properly initialized")
-            
-            # Upload file to Mistral for OCR processing
-            logger.info(f"Uploading chunk file: {chunk_filename}")
-            uploaded_file = mistral_client.mistral_client.files.upload(
-                file={
-                    "file_name": Path(chunk_filename).stem,
-                    "content": file_content,
-                },
-                purpose="ocr",
-            )
-            uploaded_file_id = uploaded_file.id
-            logger.info(f"Successfully uploaded file with ID: {uploaded_file_id}")
-            
-            # Get signed URL for processing
-            signed_url = mistral_client.mistral_client.files.get_signed_url(
-                file_id=uploaded_file.id, 
-                expiry=1
-            )
-            logger.info(f"Got signed URL for processing")
-            
-            # Add timeout and retry for OCR processing
-            max_processing_retries = 2
-            for processing_attempt in range(max_processing_retries):
-                try:
-                    # Process specific pages with Mistral OCR
-                    logger.info(f"Starting OCR processing attempt {processing_attempt + 1}")
-                    pdf_response = mistral_client.mistral_client.ocr.process(
-                        document=DocumentURLChunk(document_url=signed_url.url), 
-                        model="mistral-large-latest", 
-                        include_image_base64=False,
-                        # Note: Mistral OCR API doesn't support page range in the same way
-                        # It will process the entire document, but we'll label it as chunk
-                    )
-                    logger.info(f"OCR processing completed successfully")
-                    break  # Success, exit retry loop
-                    
-                except Exception as processing_error:
-                    logger.warning(f"OCR processing attempt {processing_attempt + 1} failed: {processing_error}")
-                    if processing_attempt == max_processing_retries - 1:
-                        raise processing_error
-                    # Wait before retry
-                    await asyncio.sleep(2)
-            
-            # Extract markdown content from OCR response
-            all_markdowns = []
-            if pdf_response and pdf_response.pages:
-                for i, page in enumerate(pdf_response.pages):
-                    # Calculate actual page number
-                    actual_page = start_page + i
-                    if actual_page > end_page:
-                        break
-                        
-                    if page.markdown and page.markdown.strip():
-                        page_content = f"## Trang {actual_page}\n\n{page.markdown}"
-                        all_markdowns.append(page_content)
-                
-                # If no pages in range, take the first few pages
-                if not all_markdowns and pdf_response.pages:
-                    pages_to_take = min(end_page - start_page + 1, len(pdf_response.pages))
-                    for i in range(pages_to_take):
-                        if pdf_response.pages[i].markdown and pdf_response.pages[i].markdown.strip():
-                            page_content = f"## Trang {start_page + i}\n\n{pdf_response.pages[i].markdown}"
-                            all_markdowns.append(page_content)
-            
-            combined_content = "\n\n".join(all_markdowns)
-            if not combined_content.strip():
-                combined_content = f"Không thể trích xuất nội dung từ trang {start_page}-{end_page}"
-            
-            return {
-                "markdown_content": combined_content,
-                "pages_processed": len(all_markdowns),
-                "start_page": start_page,
-                "end_page": end_page
-            }
-            
-        except Exception as e:
-            logger.error(f"Error processing PDF chunk {start_page}-{end_page}: {e}")
-            raise
-            
-        finally:
-            # Clean up the uploaded file from Mistral
-            if uploaded_file_id:
-                try:
-                    mistral_client.mistral_client.files.delete(file_id=uploaded_file_id)
-                    logger.info(f"Successfully deleted uploaded file: {uploaded_file_id}")
-                except Exception as cleanup_error:
-                    logger.warning(f"Could not delete uploaded chunk file from Mistral: {cleanup_error}")
-
-    @staticmethod
-    async def _process_pdf_with_fallback_chunking(mistral_client: MistralAI, file_content: bytes, filename: str) -> Dict[str, Any]:
-        """Fallback chunking method using pdf2image when Mistral OCR API fails too much"""
-        try:
-            logger.info(f"Using fallback chunking method for {filename}")
-            
-            # Try to get page count
-            total_pages = OCRProcessingService._get_pdf_page_count(file_content)
-            
-            # Use pdf2image approach with chunking
-            try:
-                from pdf2image import convert_from_bytes
-                
-                # Process in smaller chunks of 10 pages to avoid memory issues
-                chunk_size = 10
-                all_content = []
-                successful_chunks = 0
-                failed_chunks = 0
-                
-                for start_page in range(1, total_pages + 1, chunk_size):
-                    end_page = min(start_page + chunk_size - 1, total_pages)
-                    chunk_number = (start_page - 1) // chunk_size + 1
-                    
-                    try:
-                        logger.info(f"Processing fallback chunk {chunk_number}: pages {start_page}-{end_page}")
-                        
-                        # Convert specific pages to images
-                        images = convert_from_bytes(
-                            file_content, 
-                            dpi=150,  # Reduced DPI for faster processing
-                            first_page=start_page, 
-                            last_page=end_page
-                        )
-                        
-                        chunk_content = []
-                        for i, image in enumerate(images):
-                            # Convert PIL image to bytes
-                            img_byte_arr = io.BytesIO()
-                            image.save(img_byte_arr, format='PNG')
-                            img_bytes = img_byte_arr.getvalue()
-                            
-                            # Process each page as image
-                            page_result = await OCRProcessingService._process_image_with_mistral_async(
-                                mistral_client, img_bytes, f"{filename}_page_{start_page + i}"
-                            )
-                            
-                            chunk_content.append(f"## Trang {start_page + i}\n\n{page_result['markdown_content']}")
-                        
-                        chunk_markdown = f"# Phần {chunk_number} (Trang {start_page}-{end_page})\n\n" + "\n\n".join(chunk_content)
-                        all_content.append(chunk_markdown)
-                        successful_chunks += 1
-                        
-                        # Add small delay between chunks
-                        await asyncio.sleep(1)
-                        
-                    except Exception as chunk_error:
-                        logger.error(f"Fallback chunk {chunk_number} failed: {chunk_error}")
-                        error_content = f"# Phần {chunk_number} (Trang {start_page}-{end_page}) - Lỗi\n\nKhông thể xử lý: {str(chunk_error)}"
-                        all_content.append(error_content)
-                        failed_chunks += 1
-                
-                combined_content = f"# PDF: {filename} (Xử lý fallback chunking)\n\n**Tổng quan:**\n- Tổng số trang: {total_pages}\n- Phương pháp: PDF to Images (fallback)\n- Chunks thành công: {successful_chunks}\n- Chunks thất bại: {failed_chunks}\n- Tỷ lệ thành công: {successful_chunks/(successful_chunks + failed_chunks):.1%}\n\n---\n\n" + "\n\n---\n\n".join(all_content)
-                
-                return {
-                    "file_type": "pdf",
-                    "filename": filename,
-                    "markdown_content": combined_content,
-                    "structured_content": {
-                        "type": "pdf_ocr_fallback_chunked",
-                        "processing_method": "pdf_to_images_chunked_fallback",
-                        "total_pages": total_pages,
-                        "chunks_processed": successful_chunks + failed_chunks,
-                        "successful_chunks": successful_chunks,
-                        "failed_chunks": failed_chunks,
-                        "success_rate": successful_chunks/(successful_chunks + failed_chunks) if (successful_chunks + failed_chunks) > 0 else 0,
-                        "processing_model": "pixtral-12b-2409"
-                    }
-                }
-                
-            except ImportError:
-                logger.error("pdf2image not available for fallback")
-                # If pdf2image is not available, return error message
-                return {
-                    "file_type": "pdf",
-                    "filename": filename,
-                    "markdown_content": f"# PDF: {filename} - Lỗi xử lý\n\nKhông thể xử lý PDF này do:\n- Mistral OCR API gặp nhiều lỗi\n- pdf2image không khả dụng cho fallback\n\nVui lòng thử lại sau hoặc sử dụng file PDF nhỏ hơn.",
-                    "structured_content": {
-                        "type": "pdf_ocr_error",
-                        "processing_method": "failed",
-                        "error": "Both primary and fallback methods failed"
-                    }
-                }
-                
-        except Exception as e:
-            logger.error(f"Fallback chunking also failed: {e}")
-            return {
-                "file_type": "pdf",
-                "filename": filename,
-                "markdown_content": f"# PDF: {filename} - Lỗi xử lý hoàn toàn\n\nKhông thể xử lý PDF này: {str(e)}",
-                "structured_content": {
-                    "type": "pdf_ocr_error",
-                    "processing_method": "failed",
-                    "error": str(e)
-                }
-            }

@@ -9,15 +9,6 @@ from .db import init_db
 from .agent import create_agent_graph
 from .models import ModelRegistry
 from .routes import router
-from .tools import (
-    summarize_conversation,
-    find_document_from_user,
-    find_document_from_admin,
-    find_documents_parallel,
-    rerank_documents,
-    direct_response,
-    classify_query_type,
-)
 from langchain_openai import ChatOpenAI
 
 # Module-level state shared across requests
@@ -87,17 +78,8 @@ async def lifespan(app: FastAPI):
 
         model_registry = ModelRegistry(gemini=gemini_llm, local=local_llm)
 
-        tools = [
-            summarize_conversation,
-            find_document_from_user,
-            find_document_from_admin,
-            find_documents_parallel,
-            rerank_documents,
-            direct_response,
-            classify_query_type,
-        ]
         # Chạy ở chế độ SINGLE-MODEL (chỉ dùng Proxy LLM) để demo theo yêu cầu
-        _agent_graph = create_agent_graph(gemini_llm, tools)
+        _agent_graph = create_agent_graph(gemini_llm)
         logger.info("LangGraph agent compiled (single-model: proxy).")
     except Exception as e:
         logger.error(f"Agent graph creation failed: {e}")

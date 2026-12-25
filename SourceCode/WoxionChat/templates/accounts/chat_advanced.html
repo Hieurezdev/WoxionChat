@@ -16,6 +16,34 @@
         overflow: hidden;
         position: relative;
     }
+    button.citation-badge {
+        border: none;
+        padding: 0;
+    }
+    .source-details {
+        width: 100%;
+        font-size: 0.78rem;
+        color: var(--text-secondary);
+    }
+    .source-details summary {
+        cursor: pointer;
+    }
+    .source-details blockquote {
+        margin: 6px 0;
+        padding: 8px 12px;
+        border-left: 3px solid var(--brand-yellow);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+    .feedback-correction:not([hidden]) {
+        display: flex;
+        gap: 8px;
+    }
+    .feedback-correction, .feedback-status {
+        padding-left: 36px;
+        font-size: 0.78rem;
+        color: var(--text-muted);
+    }
 </style>
 {% endblock %}
 
@@ -26,32 +54,24 @@
         <!-- Chat Header -->
         <header class="chat-workspace-header">
             <div class="chat-title-group">
-                <span class="chat-title-text" id="chatSessionTitle" contenteditable="true" spellcheck="false" title="Click to rename">
-                    {% if file_title %}{{ file_title }}{% else %}Vendor agreement termination clauses{% endif %}
-                </span>
-                <button type="button" class="chat-docs-pill" id="btnToggleContextDocs">
-                    <i class="far fa-file-alt"></i>
-                    <span id="selectedDocsCountLabel">2 documents</span>
-                </button>
+                <span class="chat-title-text">Chat</span>
             </div>
 
             <div class="chat-header-actions">
-                <button type="button" class="btn-header-action active" id="btnHeaderContext" title="Toggle Context Panel">
-                    <i class="far fa-folder-open"></i>
-                    <span>Context</span>
-                </button>
-                <button type="button" class="btn-header-action" id="btnHeaderStudio" title="Toggle Studio Notes">
+                <button type="button" class="btn-header-action" id="btnHeaderStudio" title="Toggle Studio Notes" onclick="toggleStudioPanel()">
                     <i class="far fa-edit"></i>
                     <span>Studio</span>
                 </button>
-                <button type="button" class="btn-header-action" id="btnNewChatHeader" title="Start New Chat">
+                <button type="button" class="btn-header-action" id="btnNewChatHeader" title="Start New Chat" onclick="startNewChat()">
                     <i class="fas fa-plus"></i>
                 </button>
             </div>
         </header>
 
+        <div id="chatNotice" class="woxion-alert" role="status" style="display: none; margin: 12px 24px 0;"></div>
+
         <!-- New Chat Hero (Empty State) -->
-        <div class="new-chat-hero" id="newChatHero" style="display: none;">
+        <div class="new-chat-hero" id="newChatHero">
             <img src="{% static 'images/woxion-icon.png' %}" alt="WoxionChat" class="hero-logo-img" width="52" height="52" style="width: 52px; height: 52px; object-fit: cover; border-radius: 12px; margin-bottom: 20px;">
             <h2 class="new-chat-heading">What would you like to know today?</h2>
             <p class="new-chat-subheading">
@@ -63,15 +83,11 @@
                     <i class="fas fa-cloud-upload-alt"></i>
                     <span>Upload a document</span>
                 </button>
-                <button type="button" class="btn-hero-secondary" onclick="openContextPanel()">
-                    <i class="far fa-folder"></i>
-                    <span>Choose from library</span>
-                </button>
             </div>
 
             <!-- 2x2 Starter Prompts Grid -->
             <div class="prompt-starters-grid">
-                <div class="prompt-starter-card" onclick="useStarterPrompt('Summarize my document', 'Key points in a few short paragraphs')">
+                <div class="prompt-starter-card" onclick="useStarterPrompt('Summarize my document')">
                     <div class="prompt-starter-icon">
                         <i class="fas fa-align-left"></i>
                     </div>
@@ -81,7 +97,7 @@
                     </div>
                 </div>
 
-                <div class="prompt-starter-card" onclick="useStarterPrompt('Explain the key concepts', 'Plain-language definitions and context')">
+                <div class="prompt-starter-card" onclick="useStarterPrompt('Explain the key concepts')">
                     <div class="prompt-starter-icon">
                         <i class="far fa-lightbulb"></i>
                     </div>
@@ -91,7 +107,7 @@
                     </div>
                 </div>
 
-                <div class="prompt-starter-card" onclick="useStarterPrompt('Find important information', 'Dates, figures, obligations and names')">
+                <div class="prompt-starter-card" onclick="useStarterPrompt('Find important information')">
                     <div class="prompt-starter-icon">
                         <i class="fas fa-search"></i>
                     </div>
@@ -101,7 +117,7 @@
                     </div>
                 </div>
 
-                <div class="prompt-starter-card" onclick="useStarterPrompt('Compare two documents', 'Highlight differences side by side')">
+                <div class="prompt-starter-card" onclick="useStarterPrompt('Compare two documents')">
                     <div class="prompt-starter-icon">
                         <i class="fas fa-columns"></i>
                     </div>
@@ -115,7 +131,7 @@
             <!-- 3 Steps Indicator -->
             <div class="workflow-steps-row">
                 <span class="step-num">1</span>
-                <span>Upload or select a document</span>
+                <span>Upload a document</span>
                 <i class="fas fa-chevron-right" style="font-size: 0.65rem;"></i>
                 <span class="step-num">2</span>
                 <span>Ask in plain language</span>
@@ -126,116 +142,16 @@
         </div>
 
         <!-- Active Chat Messages Container -->
-        <div class="chat-messages-container" id="chatMessagesContainer">
-            <!-- Initial Mockup Messages if new session -->
-            <div class="chat-message-row user">
-                <div class="user-bubble">
-                    What are the termination terms in the vendor agreement, and how do they compare to our master services agreement?
-                </div>
-            </div>
-
-            <div class="chat-message-row assistant">
-                <div class="assistant-header">
-                    <img src="{% static 'images/woxion-icon.png' %}" alt="WoxionChat" class="assistant-avatar-img" width="26" height="26" style="width: 26px; height: 26px; object-fit: cover; border-radius: 6px;">
-                    <div class="assistant-title">Termination terms at a glance</div>
-                </div>
-
-                <div class="assistant-content">
-                    <p>
-                        Both agreements allow either party to terminate for convenience, but the notice and cure periods differ meaningfully.
-                        <span class="citation-badge" onclick="showCitation(1)">1</span>
-                        <span class="citation-badge" onclick="showCitation(2)">2</span>
-                    </p>
-
-                    <ul>
-                        <li><strong>For convenience:</strong> 90 days' written notice in the Vendor Agreement, versus 60 days in the MSA. <span class="citation-badge" onclick="showCitation(1)">1</span></li>
-                        <li><strong>For cause:</strong> a 30-day cure period begins once written notice of a material breach is received. <span class="citation-badge" onclick="showCitation(2)">2</span></li>
-                        <li><strong>On exit:</strong> all outstanding invoices become payable within 15 days of the termination date.</li>
-                    </ul>
-
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Term</th>
-                                <th>Vendor Agreement</th>
-                                <th>MSA</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>Convenience notice</td>
-                                <td>90 days</td>
-                                <td>60 days</td>
-                            </tr>
-                            <tr>
-                                <td>Cure period</td>
-                                <td>30 days</td>
-                                <td>45 days</td>
-                            </tr>
-                            <tr>
-                                <td>Final payment due</td>
-                                <td>15 days</td>
-                                <td>30 days</td>
-                            </tr>
-                        </tbody>
-                    </table>
-
-                    <p>In short, the Vendor Agreement gives you <strong>more lead time</strong> but requires faster final payment.</p>
-                </div>
-
-                <div class="message-sources-row">
-                    <span class="source-chip" onclick="showCitation(1)">
-                        <i class="far fa-file-pdf" style="color: #dc2626;"></i>
-                        <span>Q3_Vendor_Agreement.pdf</span>
-                    </span>
-                    <span class="source-chip" onclick="showCitation(2)">
-                        <i class="far fa-file-pdf" style="color: #dc2626;"></i>
-                        <span>Master_Services_Agreement.pdf</span>
-                    </span>
-                </div>
-
-                <div class="assistant-actions-bar">
-                    <button type="button" class="btn-msg-action" title="Copy message" onclick="copyMessageText(this)">
-                        <i class="far fa-copy"></i>
-                    </button>
-                    <button type="button" class="btn-msg-action" title="Regenerate" onclick="regenerateLastAnswer()">
-                        <i class="fas fa-redo"></i>
-                    </button>
-                    <button type="button" class="btn-msg-action active-green" title="Helpful" onclick="rateMessage(this, 'up')">
-                        <i class="far fa-thumbs-up"></i>
-                    </button>
-                    <button type="button" class="btn-msg-action" title="Not helpful" onclick="rateMessage(this, 'down')">
-                        <i class="far fa-thumbs-down"></i>
-                    </button>
-                    <button type="button" class="btn-msg-action" title="Save to Studio Notes" onclick="saveToStudio(this)">
-                        <i class="far fa-bookmark"></i>
-                    </button>
-                </div>
-            </div>
-        </div>
+        <div class="chat-messages-container" id="chatMessagesContainer" style="display: none;"></div>
 
         <!-- Floating Bottom Input Area -->
         <div class="chat-input-wrapper">
             <div class="chat-input-box">
-                <!-- Attached Documents Tags -->
-                <div class="input-attached-docs" id="inputAttachedDocs">
-                    <div class="attached-doc-tag" data-filename="Q3_Vendor_Agreement.pdf">
-                        <i class="far fa-file-pdf" style="color: #dc2626;"></i>
-                        <span>Q3_Vendor_Agreement.pdf</span>
-                        <button type="button" class="btn-remove-tag" onclick="removeAttachedTag(this)">&times;</button>
-                    </div>
-                    <div class="attached-doc-tag" data-filename="Master_Services_Agreement.pdf">
-                        <i class="far fa-file-pdf" style="color: #dc2626;"></i>
-                        <span>Master_Services_Agreement.pdf</span>
-                        <button type="button" class="btn-remove-tag" onclick="removeAttachedTag(this)">&times;</button>
-                    </div>
-                </div>
-
                 <!-- Textarea -->
                 <textarea 
                     id="chatInputText" 
                     class="chat-textarea" 
-                    placeholder="Ask a follow-up..." 
+                    placeholder="Ask a question about your documents..."
                     rows="1"
                     autocomplete="off"></textarea>
 
@@ -247,10 +163,6 @@
                         </button>
                         <button type="button" class="btn-input-tool" title="Open Studio Notes" onclick="toggleStudioPanel()">
                             <i class="far fa-edit"></i>
-                        </button>
-                        <button type="button" class="btn-doc-selector" onclick="openContextPanel()">
-                            <span id="docSelectorPill">2 documents selected</span>
-                            <i class="fas fa-chevron-down" style="font-size: 0.65rem;"></i>
                         </button>
                     </div>
 
@@ -272,101 +184,15 @@
         </div>
     </div>
 
-    <!-- Right Side Panel: Context & Studio -->
-    <aside class="chat-side-panel" id="chatSidePanel">
+    <!-- Right Side Panel: Studio Notes -->
+    <aside class="chat-side-panel hidden" id="chatSidePanel">
         <!-- Panel Header -->
         <div class="panel-header">
-            <div class="panel-tab-pills">
-                <button type="button" class="panel-tab-btn active" id="tabBtnContext" onclick="switchSideTab('context')">Context</button>
-                <button type="button" class="panel-tab-btn" id="tabBtnStudio" onclick="switchSideTab('studio')">Studio</button>
-            </div>
-            <button type="button" class="btn-close-panel" onclick="toggleSidePanel()" title="Close panel">&times;</button>
-        </div>
-
-        <!-- Panel Body: Context Tab -->
-        <div class="panel-body" id="tabContentContext">
-            <div>
-                <div class="panel-section-title">Documents in this chat</div>
-                <div class="panel-section-subtitle">Answers only use selected, ready documents.</div>
-
-                <input type="text" class="panel-search-input" id="panelDocSearch" placeholder="Search documents..." oninput="filterPanelDocs(this.value)">
-
-                <!-- Document Checkbox List -->
-                <div class="panel-doc-cards" id="panelDocCards">
-                    <label class="panel-doc-card selected">
-                        <input type="checkbox" checked onchange="toggleDocSelection(this, 'Q3_Vendor_Agreement.pdf')">
-                        <div class="doc-type-icon pdf" style="width: 28px; height: 28px; font-size: 0.9rem;">
-                            <i class="far fa-file-pdf"></i>
-                        </div>
-                        <div class="doc-info">
-                            <div class="doc-title" style="font-size: 0.84rem;">Q3_Vendor_Agreement.pdf</div>
-                            <div class="doc-subtext" style="font-size: 0.72rem;">• Ready • 142 chunks</div>
-                        </div>
-                    </label>
-
-                    <label class="panel-doc-card selected">
-                        <input type="checkbox" checked onchange="toggleDocSelection(this, 'Master_Services_Agreement.pdf')">
-                        <div class="doc-type-icon pdf" style="width: 28px; height: 28px; font-size: 0.9rem;">
-                            <i class="far fa-file-pdf"></i>
-                        </div>
-                        <div class="doc-info">
-                            <div class="doc-title" style="font-size: 0.84rem;">Master_Services_Agreement.pdf</div>
-                            <div class="doc-subtext" style="font-size: 0.72rem;">• Ready • 88 chunks</div>
-                        </div>
-                    </label>
-
-                    <label class="panel-doc-card">
-                        <input type="checkbox" onchange="toggleDocSelection(this, 'Employee_Handbook_2024.docx')">
-                        <div class="doc-type-icon docx" style="width: 28px; height: 28px; font-size: 0.9rem;">
-                            <i class="far fa-file-word"></i>
-                        </div>
-                        <div class="doc-info">
-                            <div class="doc-title" style="font-size: 0.84rem;">Employee_Handbook_2024.docx</div>
-                            <div class="doc-subtext" style="font-size: 0.72rem;">• Ready • 96 chunks</div>
-                        </div>
-                    </label>
-
-                    <label class="panel-doc-card">
-                        <input type="checkbox" onchange="toggleDocSelection(this, 'Board_Minutes_Sept_scan.png')">
-                        <div class="doc-type-icon image" style="width: 28px; height: 28px; font-size: 0.9rem;">
-                            <i class="far fa-file-image"></i>
-                        </div>
-                        <div class="doc-info">
-                            <div class="doc-title" style="font-size: 0.84rem;">Board_Minutes_Sept_scan.png</div>
-                            <div class="doc-subtext" style="font-size: 0.72rem;">• Processing</div>
-                        </div>
-                    </label>
-                </div>
-
-                <button type="button" class="btn-panel-upload" onclick="triggerFileUpload()" style="margin-top: 10px;">
-                    <i class="fas fa-plus"></i>
-                    <span>Upload document</span>
-                </button>
-            </div>
-
-            <!-- Cited Passage Section -->
-            <div id="citedPassageSection">
-                <div class="panel-section-title">Cited passage</div>
-
-                <div class="cited-passage-card" id="citedPassageCard">
-                    <div class="cited-passage-header">
-                        <span class="citation-badge">1</span>
-                        <span class="cited-file-name" id="citedFileName">Q3_Vendor_Agreement.pdf • p. 14</span>
-                    </div>
-                    <div class="cited-quote" id="citedQuoteText">
-                        "12.1 <mark>Either party may terminate this Agreement for convenience upon ninety (90) days' prior written notice</mark> to the other party, provided that all fees accrued..."
-                    </div>
-                    <a href="{% url 'OCRfeature:list_files' %}" class="cited-link" id="citedDocLink" target="_blank">
-                        <span>Open document</span>
-                        <i class="fas fa-arrow-up-right-from-square" style="font-size: 0.75rem;"></i>
-                    </a>
-                </div>
-            </div>
-        </div>
-
-        <!-- Panel Body: Studio Tab (Notes) -->
-        <div class="panel-body" id="tabContentStudio" style="display: none;">
             <div class="panel-section-title">Studio Notes</div>
+            <button type="button" class="btn-close-panel" onclick="toggleStudioPanel()" title="Close panel">&times;</button>
+        </div>
+
+        <div class="panel-body">
             <div class="panel-section-subtitle">Collect citations, summarize key insights and export.</div>
 
             <!-- Note Creation Box -->
@@ -375,20 +201,16 @@
                 <textarea id="noteContentInput" class="form-control-warm" placeholder="Write or paste insights..." rows="3" style="font-size: 0.85rem;"></textarea>
                 <button type="button" class="btn-primary-yellow" onclick="saveNote()" style="align-self: flex-start; padding: 6px 14px; font-size: 0.82rem;">
                     <i class="fas fa-save"></i>
-                    <span>Save note</span>
+                    <span id="saveNoteLabel">Save note</span>
                 </button>
+                <button type="button" id="btnCancelNoteEdit" class="btn-link-muted" style="align-self: flex-start;" hidden onclick="fillNoteForm({ id: null, title: '', content: '' })">Cancel edit</button>
+                <div id="noteStatus" class="doc-subtext" role="status"></div>
             </div>
 
             <div style="border-top: 1px solid var(--border-color); margin: 10px 0;"></div>
 
             <div class="panel-section-title" style="font-size: 0.88rem;">Saved Notes</div>
-            <div class="panel-doc-cards" id="savedNotesContainer">
-                <!-- Dynamically loaded from /takenote/notes/ -->
-                <div class="woxion-card" style="padding: 12px; margin-bottom: 8px;">
-                    <strong style="font-size: 0.85rem; display: block; margin-bottom: 4px;">Vendor Notice Discrepancy</strong>
-                    <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.4;">Vendor agreement has 90 days vs 60 days in MSA. Negotiate before renewal.</p>
-                </div>
-            </div>
+            <div class="panel-doc-cards" id="savedNotesContainer"></div>
         </div>
     </aside>
 </div>
@@ -402,270 +224,171 @@
     // Global chat state
     let isGenerating = false;
     let abortController = null;
-    let currentSessionId = "{{ file_id|default:'' }}" || Date.now().toString();
+    let editingNoteId = null;
+    // Question, answer and sources of each answer element, needed for feedback and notes.
+    const answers = new WeakMap();
+    const USERNAME = "{{ user.username|escapejs }}";
 
-    // Check query params for initial prompt or new session
+    const textarea = document.getElementById('chatInputText');
+    const msgContainer = document.getElementById('chatMessagesContainer');
+
     document.addEventListener('DOMContentLoaded', function() {
         const urlParams = new URLSearchParams(window.location.search);
-        const queryPrompt = urlParams.get('q') || urlParams.get('prompt');
-        const isNew = urlParams.get('new');
+        // Drop the parameters so that reloading the page does not send the question again.
+        history.replaceState(null, '', window.location.pathname);
 
-        if (isNew === '1') {
-            showNewChatHero();
+        if (urlParams.get('new') === '1') startNewChat();
+        if (urlParams.get('prompt')) useStarterPrompt(urlParams.get('prompt'));
+        if (urlParams.get('q')) {
+            textarea.value = urlParams.get('q');
+            sendMessage();
         }
 
-        if (queryPrompt) {
-            const input = document.getElementById('chatInputText');
-            if (input) {
-                input.value = queryPrompt;
-                setTimeout(() => {
-                    sendMessage();
-                }, 300);
-            }
-        }
-
-        // Fetch user notes
         loadStudioNotes();
     });
 
-    function showNewChatHero() {
+    // The server remembers the last turns; a new chat must not be answered with them.
+    async function startNewChat() {
+        stopGeneration();
+        msgContainer.innerHTML = '';
+        msgContainer.style.display = 'none';
         document.getElementById('newChatHero').style.display = 'flex';
-        document.getElementById('chatMessagesContainer').style.display = 'none';
-        document.getElementById('chatSessionTitle').textContent = 'New chat';
-        document.getElementById('chatInputText').placeholder = 'Ask a question about your documents...';
-    }
-
-    function useStarterPrompt(title, desc) {
-        document.getElementById('chatInputText').value = title;
-        document.getElementById('chatInputText').focus();
-    }
-
-    // Toggle Side Panel & Tabs
-    function toggleSidePanel() {
-        const panel = document.getElementById('chatSidePanel');
-        const btnCtx = document.getElementById('btnHeaderContext');
-        const btnStd = document.getElementById('btnHeaderStudio');
-        panel.classList.toggle('hidden');
-        if (panel.classList.contains('hidden')) {
-            btnCtx.classList.remove('active');
-            btnStd.classList.remove('active');
-        } else {
-            btnCtx.classList.add('active');
+        try {
+            const res = await fetch(`/chat/memory/${encodeURIComponent(USERNAME)}?type=short_term`, {
+                method: 'DELETE',
+                headers: { 'X-CSRFToken': getCookie('csrftoken') }
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        } catch (e) {
+            showChatNotice('error', 'Could not clear the previous conversation, so answers may still refer to it.');
         }
     }
 
-    function openContextPanel() {
-        const panel = document.getElementById('chatSidePanel');
-        panel.classList.remove('hidden');
-        switchSideTab('context');
+    function useStarterPrompt(text) {
+        textarea.value = text;
+        textarea.focus();
     }
 
+    function showChatNotice(type, message) {
+        showAlertBox(document.getElementById('chatNotice'), type, message);
+    }
+
+    // Studio panel
     function toggleStudioPanel() {
-        const panel = document.getElementById('chatSidePanel');
-        panel.classList.remove('hidden');
-        switchSideTab('studio');
+        const hidden = document.getElementById('chatSidePanel').classList.toggle('hidden');
+        document.getElementById('btnHeaderStudio').classList.toggle('active', !hidden);
     }
 
-    function switchSideTab(tab) {
-        const btnCtx = document.getElementById('tabBtnContext');
-        const btnStd = document.getElementById('tabBtnStudio');
-        const headerCtx = document.getElementById('btnHeaderContext');
-        const headerStd = document.getElementById('btnHeaderStudio');
-        const bodyCtx = document.getElementById('tabContentContext');
-        const bodyStd = document.getElementById('tabContentStudio');
-
-        if (tab === 'context') {
-            btnCtx.classList.add('active');
-            btnStd.classList.remove('active');
-            headerCtx.classList.add('active');
-            headerStd.classList.remove('active');
-            bodyCtx.style.display = 'flex';
-            bodyStd.style.display = 'none';
-        } else {
-            btnCtx.classList.remove('active');
-            btnStd.classList.add('active');
-            headerCtx.classList.remove('active');
-            headerStd.classList.add('active');
-            bodyCtx.style.display = 'none';
-            bodyStd.style.display = 'flex';
-        }
+    function openStudioPanel() {
+        document.getElementById('chatSidePanel').classList.remove('hidden');
+        document.getElementById('btnHeaderStudio').classList.add('active');
     }
 
-    document.getElementById('btnHeaderContext').addEventListener('click', function() {
-        const panel = document.getElementById('chatSidePanel');
-        if (panel.classList.contains('hidden')) {
-            panel.classList.remove('hidden');
-            switchSideTab('context');
-        } else {
-            const bodyCtx = document.getElementById('tabContentContext');
-            if (bodyCtx.style.display === 'none') {
-                switchSideTab('context');
+    // Upload: the server answers once the document is read and indexed.
+    document.getElementById('chatGlobalFileInput').addEventListener('change', async function() {
+        const file = this.files[0];
+        if (!file) return;
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('title', file.name);
+        this.value = '';
+
+        showChatNotice('info', `Uploading and reading "${file.name}". This can take a few minutes.`);
+        try {
+            const res = await fetch("{% url 'OCRfeature:api_upload_file' %}", {
+                method: 'POST',
+                headers: { 'X-CSRFToken': getCookie('csrftoken') },
+                body: formData
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            if (data.status === 'ready') {
+                showChatNotice('success', `"${file.name}" is ready. You can ask about it now.`);
             } else {
-                panel.classList.add('hidden');
-                this.classList.remove('active');
+                showChatNotice('error', `"${file.name}" was uploaded but could not be read. ${data.processing_error}`);
             }
+        } catch (e) {
+            showChatNotice('error', `Could not upload "${file.name}". ${e.message}`);
         }
     });
 
-    document.getElementById('btnHeaderStudio').addEventListener('click', function() {
-        const panel = document.getElementById('chatSidePanel');
-        if (panel.classList.contains('hidden')) {
-            panel.classList.remove('hidden');
-            switchSideTab('studio');
-        } else {
-            const bodyStd = document.getElementById('tabContentStudio');
-            if (bodyStd.style.display === 'none') {
-                switchSideTab('studio');
-            } else {
-                panel.classList.add('hidden');
-                this.classList.remove('active');
-            }
-        }
-    });
-
-    document.getElementById('btnNewChatHeader').addEventListener('click', function() {
-        showNewChatHero();
-    });
-
-    // Checkbox toggling in panel
-    function toggleDocSelection(checkbox, filename) {
-        const parentCard = checkbox.closest('.panel-doc-card');
-        const attachedContainer = document.getElementById('inputAttachedDocs');
-
-        if (checkbox.checked) {
-            parentCard.classList.add('selected');
-            // Add tag if not present
-            if (!attachedContainer.querySelector(`[data-filename="${filename}"]`)) {
-                const tag = document.createElement('div');
-                tag.className = 'attached-doc-tag';
-                tag.dataset.filename = filename;
-                tag.innerHTML = `
-                    <i class="far fa-file-pdf" style="color: #dc2626;"></i>
-                    <span>${filename}</span>
-                    <button type="button" class="btn-remove-tag" onclick="removeAttachedTag(this)">&times;</button>
-                `;
-                attachedContainer.appendChild(tag);
-            }
-        } else {
-            parentCard.classList.remove('selected');
-            const tag = attachedContainer.querySelector(`[data-filename="${filename}"]`);
-            if (tag) tag.remove();
-        }
-
-        updateSelectedDocsCount();
-    }
-
-    function removeAttachedTag(button) {
-        const tag = button.closest('.attached-doc-tag');
-        const filename = tag.dataset.filename;
-        tag.remove();
-
-        // Uncheck in panel
-        const cardInputs = document.querySelectorAll('.panel-doc-card input[type="checkbox"]');
-        cardInputs.forEach(input => {
-            if (input.closest('.panel-doc-card').textContent.includes(filename)) {
-                input.checked = false;
-                input.closest('.panel-doc-card').classList.remove('selected');
-            }
-        });
-
-        updateSelectedDocsCount();
-    }
-
-    function updateSelectedDocsCount() {
-        const count = document.querySelectorAll('#inputAttachedDocs .attached-doc-tag').length;
-        document.getElementById('selectedDocsCountLabel').textContent = `${count} documents`;
-        document.getElementById('docSelectorPill').textContent = `${count} documents selected`;
-    }
-
-    // Filter documents in Context Panel
-    function filterPanelDocs(val) {
-        const q = val.toLowerCase();
-        const cards = document.querySelectorAll('.panel-doc-card');
-        cards.forEach(c => {
-            if (c.textContent.toLowerCase().includes(q)) {
-                c.style.display = 'flex';
-            } else {
-                c.style.display = 'none';
-            }
-        });
-    }
-
-    // Trigger File Upload
     function triggerFileUpload() {
-        const fileInput = document.getElementById('chatGlobalFileInput');
-        fileInput.click();
-        fileInput.onchange = function() {
-            if (this.files && this.files.length > 0) {
-                const file = this.files[0];
-                const formData = new FormData();
-                formData.append('file', file);
-                formData.append('title', file.name);
-
-                // Add document tag to input
-                const tag = document.createElement('div');
-                tag.className = 'attached-doc-tag';
-                tag.dataset.filename = file.name;
-                tag.innerHTML = `
-                    <i class="far fa-file" style="color: #f5c842;"></i>
-                    <span>${file.name}</span>
-                    <button type="button" class="btn-remove-tag" onclick="removeAttachedTag(this)">&times;</button>
-                `;
-                document.getElementById('inputAttachedDocs').appendChild(tag);
-                updateSelectedDocsCount();
-
-                // Send upload to backend in background
-                fetch('/ocr/api/upload/', {
-                    method: 'POST',
-                    headers: { 'X-CSRFToken': getCookie('csrftoken') },
-                    body: formData
-                }).then(res => res.json()).then(data => {
-                    console.log('File uploaded:', data);
-                }).catch(err => console.error(err));
-            }
-        };
-    }
-
-    // Citation click handler
-    function showCitation(num) {
-        openContextPanel();
-        const card = document.getElementById('citedPassageCard');
-        if (card) {
-            card.scrollIntoView({ behavior: 'smooth' });
-            card.style.borderColor = 'var(--brand-yellow)';
-            card.style.boxShadow = '0 0 10px rgba(245, 200, 66, 0.4)';
-            setTimeout(() => {
-                card.style.borderColor = 'var(--border-color)';
-                card.style.boxShadow = 'var(--shadow-xs)';
-            }, 2000);
-        }
+        document.getElementById('chatGlobalFileInput').click();
     }
 
     // Auto-expand textarea & Enter to send
-    const textarea = document.getElementById('chatInputText');
     textarea.addEventListener('input', function() {
         this.style.height = 'auto';
         this.style.height = (this.scrollHeight) + 'px';
     });
 
     textarea.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        // isComposing: Enter also confirms a word in Vietnamese and other input methods.
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             sendMessage();
         }
     });
 
-    // Send Message Handler
+    // Read the answer: one JSON object per line. Returns the "done" event.
+    async function readAnswer(response, onToken) {
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = '';
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) throw new Error('The answer was cut off.');
+            const lines = (buffer + value).split('\n');
+            buffer = lines.pop();
+            for (const line of lines) {
+                const event = JSON.parse(line);
+                if (event.type === 'token') onToken(event.text);
+                else if (event.type === 'done') return event;
+                else throw new Error(event.error);
+            }
+        }
+    }
+
+    // Turn [1] into a badge that opens source 1; numbers without a source and code stay as they are.
+    function renderAnswer(text, sources) {
+        const html = marked.parse(text).replace(
+            /<(pre|code)\b[\s\S]*?<\/\1>|\[(\d+)\]/g,
+            (match, tag, number) => sources.some(s => String(s.number) === number)
+                ? `<button type="button" class="citation-badge" data-source="${number}">${number}</button>`
+                : match
+        );
+        return DOMPurify.sanitize(html);
+    }
+
+    function renderSources(sources) {
+        return sources.map(s => `
+            <details class="source-details" data-source="${Number(s.number)}">
+                <summary>[${Number(s.number)}] ${escapeHtml(s.title || 'Untitled')}${s.page ? ` • p. ${escapeHtml(s.page)}` : ''}</summary>
+                <blockquote>${escapeHtml(s.content)}</blockquote>
+            </details>`).join('');
+    }
+
+    msgContainer.addEventListener('click', function(e) {
+        const badge = e.target.closest('.citation-badge');
+        if (!badge) return;
+        const row = badge.closest('.chat-message-row');
+        const source = row.querySelector(`.source-details[data-source="${Number(badge.dataset.source)}"]`);
+        source.open = true;
+        source.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+
+    function setGenerating(value) {
+        isGenerating = value;
+        document.getElementById('btnSendChat').style.display = value ? 'none' : 'flex';
+        document.getElementById('btnStopChat').style.display = value ? 'inline-flex' : 'none';
+    }
+
     async function sendMessage() {
         const text = textarea.value.trim();
         if (!text || isGenerating) return;
 
-        // Hide new chat hero and show message area
         document.getElementById('newChatHero').style.display = 'none';
-        const msgContainer = document.getElementById('chatMessagesContainer');
         msgContainer.style.display = 'flex';
 
-        // Append user bubble
         const userRow = document.createElement('div');
         userRow.className = 'chat-message-row user';
         userRow.innerHTML = `<div class="user-bubble">${escapeHtml(text)}</div>`;
@@ -673,128 +396,113 @@
 
         textarea.value = '';
         textarea.style.height = 'auto';
-        msgContainer.scrollTop = msgContainer.scrollHeight;
+        setGenerating(true);
 
-        // Set generating state
-        isGenerating = true;
-        document.getElementById('btnSendChat').style.display = 'none';
-        document.getElementById('btnStopChat').style.display = 'inline-flex';
-
-        // Append assistant placeholder
         const assistantRow = document.createElement('div');
         assistantRow.className = 'chat-message-row assistant';
         assistantRow.innerHTML = `
             <div class="assistant-header">
-                <img src="{% static 'images/woxion-icon.png' %}" alt="WoxionChat" class="assistant-avatar-img" width="26" height="26" style="width: 26px; height: 26px; object-fit: cover; border-radius: 6px;">
+                <img src="{% static 'images/woxion-icon.png' %}" alt="" class="assistant-avatar-img" width="26" height="26" style="width: 26px; height: 26px; object-fit: cover; border-radius: 6px;">
                 <div class="assistant-title">WoxionChat</div>
             </div>
-            <div class="assistant-content" id="activeAssistantContent">
-                <p><i class="fas fa-spinner fa-spin" style="color: var(--brand-yellow);"></i> Reading selected documents and analyzing...</p>
+            <div class="assistant-content" aria-live="polite">
+                <p><i class="fas fa-spinner fa-spin" style="color: var(--brand-yellow);"></i> Searching your documents...</p>
             </div>
         `;
         msgContainer.appendChild(assistantRow);
         msgContainer.scrollTop = msgContainer.scrollHeight;
 
-        abortController = new AbortController();
+        const contentEl = assistantRow.querySelector('.assistant-content');
+        const controller = abortController = new AbortController();
+        let partial = '';
 
         try {
-            const username = "{{ user.username|default:'user' }}";
-            const response = await fetch('/chat/chat', {
+            const response = await fetch('/chat/chat/stream', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRFToken': getCookie('csrftoken')
                 },
-                body: JSON.stringify({
-                    message: text,
-                    user_id: username
-                }),
-                signal: abortController.signal
+                body: JSON.stringify({ message: text }),
+                signal: controller.signal
+            });
+            if (!response.ok) {
+                const data = await response.json();
+                throw new Error(data.error || data.detail || `HTTP ${response.status}`);
+            }
+
+            const data = await readAnswer(response, token => {
+                partial += token;
+                contentEl.style.whiteSpace = 'pre-wrap';
+                contentEl.textContent = partial;
+                msgContainer.scrollTop = msgContainer.scrollHeight;
             });
 
-            const contentEl = assistantRow.querySelector('#activeAssistantContent');
-            contentEl.removeAttribute('id');
-
-            if (response.ok) {
-                const data = await response.json();
-                const rawReply = data.response || data.message || data.answer || "I have analyzed your documents.";
-                
-                // Render markdown
-                contentEl.innerHTML = marked.parse(rawReply);
-
-                // Add action buttons
-                const actionsBar = document.createElement('div');
-                actionsBar.className = 'assistant-actions-bar';
-                actionsBar.innerHTML = `
+            contentEl.style.whiteSpace = '';
+            contentEl.innerHTML = renderAnswer(data.response, data.sources);
+            answers.set(assistantRow, { query: text, response: data.response, sources: data.sources });
+            assistantRow.insertAdjacentHTML('beforeend', `
+                <div class="message-sources-row">${renderSources(data.sources)}</div>
+                <div class="assistant-actions-bar">
                     <button type="button" class="btn-msg-action" title="Copy message" onclick="copyMessageText(this)">
                         <i class="far fa-copy"></i>
                     </button>
-                    <button type="button" class="btn-msg-action" title="Regenerate" onclick="regenerateLastAnswer()">
+                    <button type="button" class="btn-msg-action" title="Regenerate" onclick="regenerateAnswer(this)">
                         <i class="fas fa-redo"></i>
                     </button>
-                    <button type="button" class="btn-msg-action" title="Helpful" onclick="rateMessage(this, 'up')">
+                    <button type="button" class="btn-msg-action" title="Helpful" onclick="rateMessage(this, 'thumbs_up')">
                         <i class="far fa-thumbs-up"></i>
                     </button>
-                    <button type="button" class="btn-msg-action" title="Not helpful" onclick="rateMessage(this, 'down')">
+                    <button type="button" class="btn-msg-action" title="Not helpful" onclick="openCorrection(this)">
                         <i class="far fa-thumbs-down"></i>
                     </button>
                     <button type="button" class="btn-msg-action" title="Save to Studio Notes" onclick="saveToStudio(this)">
                         <i class="far fa-bookmark"></i>
                     </button>
-                `;
-                assistantRow.appendChild(actionsBar);
-
-                // Save to recent chats in localStorage
-                saveChatToRecent(text);
-
-            } else {
-                contentEl.innerHTML = `
-                    <div class="assistant-error-card">
-                        <i class="fas fa-exclamation-triangle"></i>
-                        <span>Couldn't generate a response. Please try again.</span>
-                        <button type="button" class="btn-sm-outline" style="margin-left:auto;" onclick="regenerateLastAnswer()">Retry</button>
-                    </div>
-                `;
-            }
+                </div>
+                <form class="feedback-correction" hidden onsubmit="event.preventDefault(); rateMessage(this, 'thumbs_down')">
+                    <input type="text" class="form-control-warm" aria-label="Correct answer" placeholder="What is the correct answer? (optional)">
+                    <button type="submit" class="btn-sm-outline">Send feedback</button>
+                </form>
+                <div class="feedback-status" role="status"></div>
+            `);
+            saveChatToRecent(text, data.response);
         } catch (e) {
-            const contentEl = assistantRow.querySelector('#activeAssistantContent') || assistantRow.querySelector('.assistant-content');
-            if (contentEl) {
-                contentEl.innerHTML = `
-                    <div class="assistant-error-card">
-                        <i class="fas fa-exclamation-triangle"></i>
-                        <span>Connection to reasoning engine was interrupted.</span>
-                    </div>
-                `;
-            }
+            const stopped = e.name === 'AbortError';
+            contentEl.style.whiteSpace = '';
+            contentEl.innerHTML = `
+                ${partial ? `<p style="white-space: pre-wrap;">${escapeHtml(partial)}</p>` : ''}
+                <div class="assistant-error-card">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    <span>${stopped ? 'Stopped.' : escapeHtml(`Couldn't generate a response. ${e.message}`)}</span>
+                    <button type="button" class="btn-sm-outline" style="margin-left:auto;">Retry</button>
+                </div>
+            `;
+            contentEl.querySelector('button').addEventListener('click', () => askAgain(text));
         } finally {
-            isGenerating = false;
-            document.getElementById('btnSendChat').style.display = 'flex';
-            document.getElementById('btnStopChat').style.display = 'none';
+            // A new request may already be running if this one was stopped.
+            if (abortController === controller) setGenerating(false);
             msgContainer.scrollTop = msgContainer.scrollHeight;
         }
     }
 
     function stopGeneration() {
-        if (abortController) {
-            abortController.abort();
-        }
-        isGenerating = false;
-        document.getElementById('btnSendChat').style.display = 'flex';
-        document.getElementById('btnStopChat').style.display = 'none';
+        if (abortController) abortController.abort();
+        setGenerating(false);
     }
 
-    function regenerateLastAnswer() {
-        const userBubbles = document.querySelectorAll('.chat-message-row.user .user-bubble');
-        if (userBubbles.length > 0) {
-            const lastQuery = userBubbles[userBubbles.length - 1].textContent.trim();
-            textarea.value = lastQuery;
-            sendMessage();
-        }
+    function askAgain(query) {
+        if (isGenerating) return;
+        textarea.value = query;
+        sendMessage();
+    }
+
+    function regenerateAnswer(btn) {
+        askAgain(answers.get(btn.closest('.chat-message-row')).query);
     }
 
     function copyMessageText(btn) {
-        const row = btn.closest('.chat-message-row.assistant');
-        const text = row.querySelector('.assistant-content').innerText;
+        const text = answers.get(btn.closest('.chat-message-row')).response;
         navigator.clipboard.writeText(text).then(() => {
             const icon = btn.querySelector('i');
             icon.className = 'fas fa-check';
@@ -802,114 +510,140 @@
         });
     }
 
-    function rateMessage(btn, dir) {
-        const bar = btn.closest('.assistant-actions-bar');
-        const upBtn = bar.querySelector('[onclick*="\'up\'"]');
-        const downBtn = bar.querySelector('[onclick*="\'down\'"]');
-
-        upBtn.classList.remove('active-green');
-        downBtn.classList.remove('active-green');
-
-        if (dir === 'up') {
-            upBtn.classList.add('active-green');
-        } else {
-            downBtn.classList.add('active-green');
-        }
-
-        // Post feedback
-        fetch('/chat/ace/feedback', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rating: dir, user_id: "{{ user.username }}" })
-        }).catch(() => {});
+    function openCorrection(btn) {
+        const form = btn.closest('.chat-message-row').querySelector('.feedback-correction');
+        form.hidden = false;
+        form.querySelector('input').focus();
     }
 
-    function saveToStudio(btn) {
-        const row = btn.closest('.chat-message-row.assistant');
-        const text = row.querySelector('.assistant-content').innerText;
-        const title = row.querySelector('.assistant-title')?.innerText || "Saved Citation Insight";
-
-        document.getElementById('noteTitleInput').value = title;
-        document.getElementById('noteContentInput').value = text.slice(0, 300) + '...';
-        toggleStudioPanel();
-    }
-
-    // Studio Notes backend sync
-    async function loadStudioNotes() {
-        try {
-            const username = "{{ user.username }}";
-            const res = await fetch(`/takenote/notes/?user=${encodeURIComponent(username)}`);
-            if (res.ok) {
-                const data = await res.json();
-                const container = document.getElementById('savedNotesContainer');
-                if (data.notes && data.notes.length > 0) {
-                    container.innerHTML = '';
-                    data.notes.forEach(note => {
-                        const noteDiv = document.createElement('div');
-                        noteDiv.className = 'woxion-card';
-                        noteDiv.style.padding = '12px';
-                        noteDiv.style.marginBottom = '8px';
-                        noteDiv.innerHTML = `
-                            <strong style="font-size: 0.85rem; display: block; margin-bottom: 4px;">${escapeHtml(note.title || 'Untitled')}</strong>
-                            <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.4;">${escapeHtml(note.content || '')}</p>
-                        `;
-                        container.appendChild(noteDiv);
-                    });
-                }
-            }
-        } catch (e) {}
-    }
-
-    async function saveNote() {
-        const title = document.getElementById('noteTitleInput').value.trim();
-        const content = document.getElementById('noteContentInput').value.trim();
-        if (!content) return;
+    async function rateMessage(el, rating) {
+        const row = el.closest('.chat-message-row');
+        const status = row.querySelector('.feedback-status');
+        const correction = row.querySelector('.feedback-correction');
+        const answer = answers.get(row);
+        status.textContent = 'Sending feedback...';
 
         try {
-            await fetch('/takenote/notes/add/', {
+            const res = await fetch('/chat/ace/feedback', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-CSRFToken': getCookie('csrftoken')
                 },
                 body: JSON.stringify({
-                    title: title || 'Untitled note',
-                    content: content,
-                    user: "{{ user.username }}"
+                    query: answer.query,
+                    context: answer.sources.map(s => s.content).join('\n\n'),
+                    response: answer.response,
+                    rating: rating,
+                    correct_answer: rating === 'thumbs_down' ? correction.querySelector('input').value.trim() || null : null
                 })
             });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || data.message || `HTTP ${res.status}`);
 
-            document.getElementById('noteTitleInput').value = '';
-            document.getElementById('noteContentInput').value = '';
-            loadStudioNotes();
-        } catch (e) {}
+            row.querySelector('[title="Helpful"]').classList.toggle('active-green', rating === 'thumbs_up');
+            row.querySelector('[title="Not helpful"]').classList.toggle('active-green', rating === 'thumbs_down');
+            correction.hidden = true;
+            status.textContent = 'Thank you for your feedback.';
+        } catch (e) {
+            status.textContent = `Could not send feedback. ${e.message}`;
+        }
     }
 
-    function saveChatToRecent(title) {
-        try {
-            let chats = JSON.parse(localStorage.getItem('woxion_recent_chats') || '[]');
-            chats.unshift({
-                id: currentSessionId,
-                title: title.slice(0, 35) + (title.length > 35 ? '...' : ''),
-                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                active: true
-            });
-            // Keep 10
-            chats = chats.slice(0, 10);
-            localStorage.setItem('woxion_recent_chats', JSON.stringify(chats));
-        } catch (e) {}
+    // Studio notes
+    function saveToStudio(btn) {
+        const answer = answers.get(btn.closest('.chat-message-row'));
+        fillNoteForm({ id: null, title: answer.query.slice(0, 200), content: answer.response });
+        openStudioPanel();
     }
 
-    function escapeHtml(str) {
-        return str.replace(/[&<>"']/g, function(m) {
-            return {
-                '&': '&amp;',
-                '<': '&lt;',
-                '>': '&gt;',
-                '"': '&quot;',
-                "'": '&#039;'
-            }[m];
+    function fillNoteForm(note) {
+        editingNoteId = note.id;
+        document.getElementById('noteTitleInput').value = note.title;
+        document.getElementById('noteContentInput').value = note.content;
+        document.getElementById('btnCancelNoteEdit').hidden = !note.id;
+        document.getElementById('saveNoteLabel').textContent = note.id ? 'Update note' : 'Save note';
+    }
+
+    function showNoteStatus(message) {
+        document.getElementById('noteStatus').textContent = message;
+    }
+
+    async function notesRequest(path, method, body) {
+        const res = await fetch('/takenote/notes/' + path, {
+            method: method,
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            body: body && JSON.stringify(body)
         });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+        return data;
+    }
+
+    async function loadStudioNotes() {
+        const container = document.getElementById('savedNotesContainer');
+        try {
+            const notes = await notesRequest(`?user=${encodeURIComponent(USERNAME)}`, 'GET');
+            container.innerHTML = notes.length ? '' : '<p class="doc-subtext">No notes yet.</p>';
+            notes.forEach(note => {
+                const card = document.createElement('div');
+                card.className = 'woxion-card';
+                card.style.cssText = 'padding: 12px; margin-bottom: 8px;';
+                card.innerHTML = `
+                    <strong style="font-size: 0.85rem; display: block; margin-bottom: 4px;">${escapeHtml(note.title)}</strong>
+                    <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.4; white-space: pre-wrap;">${escapeHtml(note.content || '')}</p>
+                    <button type="button" class="btn-link-muted" data-action="edit">Edit</button>
+                    <button type="button" class="btn-link-muted" data-action="delete">Delete</button>
+                `;
+                card.querySelector('[data-action="edit"]').addEventListener('click', () => {
+                    fillNoteForm({ ...note, content: note.content || '' });
+                    document.getElementById('noteTitleInput').focus();
+                });
+                card.querySelector('[data-action="delete"]').addEventListener('click', () => removeNote(note.id));
+                container.appendChild(card);
+            });
+        } catch (e) {
+            container.textContent = `Could not load notes. ${e.message}`;
+        }
+    }
+
+    async function saveNote() {
+        const title = document.getElementById('noteTitleInput').value.trim() || 'Untitled note';
+        const content = document.getElementById('noteContentInput').value.trim();
+        if (!content) {
+            showNoteStatus('Write something first.');
+            return;
+        }
+        try {
+            if (editingNoteId) await notesRequest(`${editingNoteId}/edit/`, 'PUT', { title, content });
+            else await notesRequest('add/', 'POST', { title, content, user: USERNAME });
+            fillNoteForm({ id: null, title: '', content: '' });
+            showNoteStatus('Saved.');
+            loadStudioNotes();
+        } catch (e) {
+            showNoteStatus(`Could not save the note. ${e.message}`);
+        }
+    }
+
+    async function removeNote(id) {
+        if (!confirm('Delete this note?')) return;
+        try {
+            await notesRequest(`${id}/delete/`, 'DELETE');
+            if (editingNoteId === id) fillNoteForm({ id: null, title: '', content: '' });
+            showNoteStatus('Deleted.');
+            loadStudioNotes();
+        } catch (e) {
+            showNoteStatus(`Could not delete the note. ${e.message}`);
+        }
+    }
+
+    function saveChatToRecent(question, answer) {
+        const chats = woxionRecentChats().filter(chat => chat.question !== question);
+        chats.unshift({ question, snippet: answer.slice(0, 140), time: new Date().toISOString() });
+        localStorage.setItem(RECENT_CHATS_KEY, JSON.stringify(chats.slice(0, 30)));
     }
 </script>
 {% endblock %}

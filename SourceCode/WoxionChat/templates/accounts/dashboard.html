@@ -8,15 +8,9 @@
     <!-- Top Greeting Header -->
     <div class="dashboard-page-header">
         <div>
-            <div class="dashboard-date" id="liveDate">Tuesday, 14 October</div>
+            <div class="dashboard-date" id="liveDate"></div>
             <h1 class="dashboard-greeting" id="greetingText">Good morning, {{ user.first_name|default:user.username }}</h1>
             <p class="dashboard-subtitle">Pick up where you left off, or ask a new question about your documents.</p>
-        </div>
-        <div>
-            <div class="workspace-badge">
-                <span class="status-dot-green"></span>
-                <span>Northwind Capital workspace</span>
-            </div>
         </div>
     </div>
 
@@ -77,103 +71,27 @@
                     <a href="{% url 'OCRfeature:list_files' %}" class="card-header-link">View all</a>
                 </div>
                 <div class="card-meta-summary">
-                    {% if total_docs %}
-                        {{ total_docs }} documents • {{ ready_docs }} ready • {{ processing_docs }} processing • {{ uploaded_docs }} uploaded • {{ failed_docs }} failed
-                    {% else %}
-                        12 documents • 9 ready • 1 processing • 1 uploaded • 1 failed
-                    {% endif %}
+                    {{ total_docs }} documents • {{ counts.ready }} ready • {{ counts.processing }} processing • {{ counts.uploaded }} uploaded • {{ counts.failed }} failed
                 </div>
 
                 <div class="doc-items-list">
-                    {% if user_files %}
-                        {% for file in user_files %}
-                        <div class="doc-row-item">
-                            <div class="doc-type-icon {% if file.extension == '.pdf' %}pdf{% elif file.extension == '.docx' %}docx{% elif file.extension in '.png.jpg.jpeg' %}image{% else %}txt{% endif %}">
-                                <i class="far {% if file.extension == '.pdf' %}fa-file-pdf{% elif file.extension == '.docx' %}fa-file-word{% elif file.extension in '.png.jpg.jpeg' %}fa-file-image{% else %}fa-file-alt{% endif %}"></i>
-                            </div>
-                            <div class="doc-info">
-                                <div class="doc-title">{{ file.title|default:file.filename }}</div>
-                                <div class="doc-subtext">{{ file.file_size_display }} • {{ file.uploaded_at|timesince }} ago</div>
-                            </div>
-                            <div>
-                                <span class="status-pill ready">
-                                    <span class="status-dot-green"></span>
-                                    <span>Ready</span>
-                                </span>
-                            </div>
-                            <a href="{% url 'chat_advanced' %}?file_id={{ file.id }}" class="btn-doc-action">Chat</a>
+                    {% for item in documents %}
+                    {% with file=item.file %}
+                    <div class="doc-row-item">
+                        <div class="doc-type-icon {% if file.extension == '.pdf' %}pdf{% elif file.extension == '.docx' %}docx{% elif file.extension in '.png.jpg.jpeg' %}image{% else %}txt{% endif %}">
+                            <i class="far {% if file.extension == '.pdf' %}fa-file-pdf{% elif file.extension == '.docx' %}fa-file-word{% elif file.extension in '.png.jpg.jpeg' %}fa-file-image{% else %}fa-file-alt{% endif %}"></i>
                         </div>
-                        {% endfor %}
-                    {% else %}
-                        <!-- Mockup Items -->
-                        <div class="doc-row-item">
-                            <div class="doc-type-icon pdf">
-                                <i class="far fa-file-pdf"></i>
-                            </div>
-                            <div class="doc-info">
-                                <div class="doc-title">Q3_Vendor_Agreement.pdf</div>
-                                <div class="doc-subtext">2.4 MB • 142 chunks • 2 days ago</div>
-                            </div>
-                            <div>
-                                <span class="status-pill ready">
-                                    <span class="status-dot-green"></span>
-                                    <span>Ready</span>
-                                </span>
-                            </div>
-                            <a href="{% url 'chat_advanced' %}" class="btn-doc-action">Chat</a>
+                        <div class="doc-info">
+                            <div class="doc-title">{{ file.title|default:file.filename }}</div>
+                            <div class="doc-subtext">{{ file.file_size_display }} • {{ file.uploaded_at|timesince }} ago</div>
                         </div>
-
-                        <div class="doc-row-item">
-                            <div class="doc-type-icon image">
-                                <i class="far fa-file-image"></i>
-                            </div>
-                            <div class="doc-info">
-                                <div class="doc-title">Board_Minutes_Sept_scan.png</div>
-                                <div class="doc-subtext">5.1 MB • OCR in progress • 4 min ago</div>
-                            </div>
-                            <div>
-                                <span class="status-pill processing">
-                                    <i class="fas fa-spinner fa-spin" style="font-size: 0.7rem;"></i>
-                                    <span>Processing</span>
-                                </span>
-                            </div>
-                            <a href="{% url 'chat_advanced' %}" class="btn-doc-action">Chat</a>
-                        </div>
-
-                        <div class="doc-row-item">
-                            <div class="doc-type-icon docx">
-                                <i class="far fa-file-word"></i>
-                            </div>
-                            <div class="doc-info">
-                                <div class="doc-title">Employee_Handbook_2024.docx</div>
-                                <div class="doc-subtext">1.1 MB • 96 chunks • Last week</div>
-                            </div>
-                            <div>
-                                <span class="status-pill ready">
-                                    <span class="status-dot-green"></span>
-                                    <span>Ready</span>
-                                </span>
-                            </div>
-                            <a href="{% url 'chat_advanced' %}" class="btn-doc-action">Chat</a>
-                        </div>
-
-                        <div class="doc-row-item">
-                            <div class="doc-type-icon pdf">
-                                <i class="far fa-file-pdf"></i>
-                            </div>
-                            <div class="doc-info">
-                                <div class="doc-title">Insurance_Policy_Renewal.pdf</div>
-                                <div class="doc-subtext" style="color: #dc2626;">Processing failed • File is password-protected</div>
-                            </div>
-                            <div>
-                                <span class="status-pill failed">
-                                    <i class="fas fa-circle" style="font-size: 0.5rem;"></i>
-                                    <span>Failed</span>
-                                </span>
-                            </div>
-                            <a href="{% url 'OCRfeature:list_files' %}" class="btn-doc-action">Details</a>
-                        </div>
-                    {% endif %}
+                        <div>{% include 'OCRfeature/partials/status_pill.html' with status=item.status %}</div>
+                        <a href="{% url 'OCRfeature:file_detail' file.id %}" class="btn-doc-action">Details</a>
+                    </div>
+                    {% endwith %}
+                    {% empty %}
+                    <p class="doc-subtext">No documents yet.</p>
+                    {% endfor %}
                 </div>
             </div>
 
@@ -184,40 +102,7 @@
                     <a href="{% url 'chat_history' %}" class="card-header-link">See history</a>
                 </div>
 
-                <div class="conversation-items-list" id="dashboardRecentConvos">
-                    <a href="{% url 'chat_advanced' %}" class="conversation-item">
-                        <i class="far fa-comment convo-icon"></i>
-                        <div class="convo-body">
-                            <div class="convo-title-row">
-                                <div class="convo-title">Vendor agreement termination clauses</div>
-                                <div class="convo-time">10:42</div>
-                            </div>
-                            <div class="convo-snippet">Either party may terminate with 90 days' written notice, except where...</div>
-                        </div>
-                    </a>
-
-                    <a href="{% url 'chat_advanced' %}" class="conversation-item">
-                        <i class="far fa-comment convo-icon"></i>
-                        <div class="convo-body">
-                            <div class="convo-title-row">
-                                <div class="convo-title">Handbook PTO policy summary</div>
-                                <div class="convo-time">Yesterday</div>
-                            </div>
-                            <div class="convo-snippet">Full-time employees accrue 1.67 days of paid time off per month...</div>
-                        </div>
-                    </a>
-
-                    <a href="{% url 'chat_advanced' %}" class="conversation-item">
-                        <i class="far fa-comment convo-icon"></i>
-                        <div class="convo-body">
-                            <div class="convo-title-row">
-                                <div class="convo-title">Compare retention policies</div>
-                                <div class="convo-time">Mon</div>
-                            </div>
-                            <div class="convo-snippet">The 2023 policy retains financial records for 7 years, while the draft...</div>
-                        </div>
-                    </a>
-                </div>
+                <div class="conversation-items-list" id="dashboardRecentConvos"></div>
             </div>
         </div>
 
@@ -242,11 +127,11 @@
                     </div>
                     <div class="user-detail-row">
                         <span class="detail-label">Member since</span>
-                        <span class="detail-val">{{ user.date_joined|date:"M Y"|default:"Mar 2024" }}</span>
+                        <span class="detail-val">{{ user.date_joined|date:"M Y"|default:"—" }}</span>
                     </div>
                     <div class="user-detail-row">
                         <span class="detail-label">Last sign-in</span>
-                        <span class="detail-val">{{ user.last_login|date:"Today, H:i"|default:"Today, 09:12" }}</span>
+                        <span class="detail-val">{{ user.last_login|date:"d M Y, H:i"|default:"—" }}</span>
                     </div>
                 </div>
 
@@ -260,10 +145,10 @@
 
                 <!-- Segmented Bar -->
                 <div class="progress-segmented-bar">
-                    <div class="segment-ready" style="flex: 9;"></div>
-                    <div class="segment-processing" style="flex: 1;"></div>
-                    <div class="segment-uploaded" style="flex: 1;"></div>
-                    <div class="segment-failed" style="flex: 1;"></div>
+                    <div class="segment-ready" style="flex: {{ counts.ready }};"></div>
+                    <div class="segment-processing" style="flex: {{ counts.processing }};"></div>
+                    <div class="segment-uploaded" style="flex: {{ counts.uploaded }};"></div>
+                    <div class="segment-failed" style="flex: {{ counts.failed }};"></div>
                 </div>
 
                 <!-- Legend Grid -->
@@ -271,22 +156,22 @@
                     <div class="legend-item">
                         <span class="status-dot-green"></span>
                         <span>Ready</span>
-                        <span class="legend-count">{{ ready_docs|default:"9" }}</span>
+                        <span class="legend-count">{{ counts.ready }}</span>
                     </div>
                     <div class="legend-item">
                         <span style="width: 7px; height: 7px; border-radius: 50%; background-color: #f97316;"></span>
                         <span>Processing</span>
-                        <span class="legend-count">{{ processing_docs|default:"1" }}</span>
+                        <span class="legend-count">{{ counts.processing }}</span>
                     </div>
                     <div class="legend-item">
                         <span style="width: 7px; height: 7px; border-radius: 50%; background-color: #f5c842;"></span>
                         <span>Uploaded</span>
-                        <span class="legend-count">{{ uploaded_docs|default:"1" }}</span>
+                        <span class="legend-count">{{ counts.uploaded }}</span>
                     </div>
                     <div class="legend-item">
                         <span style="width: 7px; height: 7px; border-radius: 50%; background-color: #ef4444;"></span>
                         <span>Failed</span>
-                        <span class="legend-count">{{ failed_docs|default:"1" }}</span>
+                        <span class="legend-count">{{ counts.failed }}</span>
                     </div>
                 </div>
             </div>
@@ -295,7 +180,7 @@
             <div class="tip-card">
                 <i class="far fa-lightbulb tip-icon"></i>
                 <div>
-                    <strong>Tip:</strong> Select one or more ready documents before asking — answers will cite the exact pages they came from.
+                    <strong>Tip:</strong> Answers use all your ready documents and cite the passages they came from.
                 </div>
             </div>
         </div>
@@ -328,6 +213,20 @@ document.addEventListener('DOMContentLoaded', function() {
     if (greetingEl) {
         greetingEl.textContent = `${timeGreeting}, ${username}`;
     }
+
+    const recent = document.getElementById('dashboardRecentConvos');
+    const chats = woxionRecentChats().slice(0, 3);
+    recent.innerHTML = chats.length ? chats.map(chat => `
+        <a href="${escapeHtml(askAgainUrl(chat))}" class="conversation-item">
+            <i class="far fa-comment convo-icon"></i>
+            <div class="convo-body">
+                <div class="convo-title-row">
+                    <div class="convo-title">${escapeHtml(chat.question)}</div>
+                    <div class="convo-time">${escapeHtml(new Date(chat.time).toLocaleDateString())}</div>
+                </div>
+                <div class="convo-snippet">${escapeHtml(chat.snippet)}</div>
+            </div>
+        </a>`).join('') : '<p class="doc-subtext">No conversations yet.</p>';
 
     // Auto submit dropzone file
     const fileInput = document.getElementById('dashFileInput');

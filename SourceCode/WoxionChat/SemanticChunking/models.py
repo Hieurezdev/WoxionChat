@@ -9,6 +9,9 @@ class AdminDocumentChunking(Document):
     
     chunk_id = fields.UUIDField(binary = False, default = uuid.uuid4, primary_key = False)
     source_file = fields.StringField(max_length= 250)
+    title = fields.StringField(max_length=255)
+    heading = fields.StringField()
+    page = fields.IntField()
     content = fields.StringField(required = True)
     uploader_username = fields.StringField(max_length = 150, required = True)
     embedding = fields.ListField(fields.FloatField(), required = True)
@@ -19,6 +22,7 @@ class AdminDocumentChunking(Document):
         'indexes' : [
             'chunk_id',
             'uploader_username',
+            ('source_file', 'id'),  # reading order of one file, without loading embeddings
             '-created_at'
         ],
         'ordering': ['-created_at']
@@ -35,6 +39,9 @@ class UserDocumentChunking(Document):
     
     chunk_id = fields.UUIDField(binary = False, default = uuid.uuid4, primary_key = False)
     source_file = fields.StringField(max_length= 250)
+    title = fields.StringField(max_length=255)
+    heading = fields.StringField()
+    page = fields.IntField()
     content = fields.StringField(required = True)
     uploader_username = fields.StringField(max_length = 150, required = True)
     embedding = fields.ListField(fields.FloatField(), required = True)
@@ -45,6 +52,7 @@ class UserDocumentChunking(Document):
         'indexes' : [
             'chunk_id',
             'uploader_username',
+            ('source_file', 'id'),  # reading order of one file, without loading embeddings
             '-created_at'
         ],
         'ordering': ['-created_at']

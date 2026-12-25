@@ -40,7 +40,7 @@ urlpatterns = [
     path('feedback/', views.feedback_view, name='feedback'),
     path('api/feedback/submit/', views.api_submit_feedback, name='api_submit_feedback'),
     path('api/feedback/service/', views.api_call_feedback_service, name='api_call_feedback_service'),
-    path('admin/feedback/', views.admin_feedback_view, name='admin_feedback'),
+    path('admin-feedback/', views.admin_feedback_view, name='admin_feedback'),
     
     # User Database API
     path('api/user-database/', views.UserDatabaseAPIView.as_view(), name='api_user_database'),

@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     PROXY_BASE_URL: str = "http://171.226.10.154:8080/v1"
     PROXY_MODEL: str = "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4"
 
+    # Cross-encoder that re-orders search results. Empty disables it (e.g. CPU-only servers).
+    RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
+
     # Redis
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
@@ -32,6 +35,7 @@ class Settings(BaseSettings):
     SHORT_TERM_MEMORY_TTL: int = 3600       # 1 hour
     LONG_TERM_MEMORY_TTL: int = 2592000     # 30 days
     MAX_SHORT_TERM_MESSAGES: int = 20
+    SUMMARY_EVERY_TURNS: int = 8
 
     class Config:
         env_file = ".env"

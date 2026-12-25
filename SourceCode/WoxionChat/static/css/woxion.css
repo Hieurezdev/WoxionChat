@@ -833,6 +833,7 @@ button, input, textarea, select {
 }
 
 .dashboard-col {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -2320,7 +2321,7 @@ button, input, textarea, select {
   background-color: #ffffff;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-xl);
-  overflow: hidden;
+  overflow-x: auto;
   box-shadow: var(--shadow-xs);
   margin-bottom: 28px;
 }

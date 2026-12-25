@@ -1,18 +1,16 @@
 import os
 import logging
 import re
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Sequence, TypedDict
 from langchain.agents import tool
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from .db import (
-    find_similar_documents_hybrid_search, 
-    find_similar_documents_vector_search,
+    find_admin_documents_hybrid_search,
+    find_similar_documents_hybrid_search,
     get_embedding
 )
 import json
-from datetime import datetime
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import time
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from .config import get_settings
 
@@ -34,6 +32,8 @@ def _call_llm_proxy(prompt: str, temperature: float = 0.1, thinking: bool = Fals
                 {"role": "user", "content": prompt}
             ],
             "thinking": thinking,
+            # Qwen3 on vLLM/SGLang thinks by default and only obeys this field.
+            "chat_template_kwargs": {"enable_thinking": thinking},
             "temperature": temperature
         }
         response = requests.post(url, headers=headers, json=data, timeout=120)
@@ -106,7 +106,7 @@ def summarize_conversation(messages: List[str], user_preferences: Dict[str, Any]
             return "Không có tin nhắn để tóm tắt"
         
         # Simple conversation text
-        conversation_text = "\n".join(messages[-15:])  
+        conversation_text = "\n".join(messages)
         
         # Simple prompt
         prompt = f"""Hãy tóm tắt cuộc hội thoại sau trong 3-4 câu ngắn gọn:\n\n{conversation_text}
@@ -123,85 +123,24 @@ def summarize_conversation(messages: List[str], user_preferences: Dict[str, Any]
         return summary
         
     except Exception as e:
+        # Callers store the result: a made-up summary would pollute the memory.
         safe_log_error(f"Error in summarize_conversation: {e}")
-        return "Cuộc hội thoại về các chủ đề công nghệ" 
+        raise
 
 @tool
 def find_documents_parallel(search_query: str, uploader_username: str) -> Dict[str, List[dict]]:
     """
     Tìm kiếm tài liệu từ cả user và admin song song để tối ưu tốc độ với shared embedding
     """
-    safe_log_info("--- Running Tool: find_documents_parallel ---")
-    safe_log_info(f"Searching documents in parallel for query: '{search_query}' and uploader: '{uploader_username}'")
-    
-    # Generate embedding once for both searches
-    start_time = time.time()
     query_vector = get_embedding(search_query)
-    if not query_vector:
-        logger.error("Failed to generate embedding for parallel document search")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        user_future = executor.submit(
+            find_similar_documents_hybrid_search, query_vector, search_query, uploader_username
+        )
+        admin_future = executor.submit(find_admin_documents_hybrid_search, query_vector, search_query)
         return {
-            "user_documents": [],
-            "admin_documents": []
-        }
-    
-    embedding_time = time.time() - start_time
-    safe_log_info(f"Embedding generated in {embedding_time:.3f}s")
-    
-    def get_user_documents():
-        """Retrieve user documents using pre-generated embedding."""
-        try:
-            documents = find_similar_documents_hybrid_search(query_vector, search_query, uploader_username)
-            safe_log_info(f"Found {len(documents)} user documents")
-            return documents
-        except Exception as e:
-            safe_log_error(f"Error in user document search: {e}", exc_info=True)
-            return []
-    
-    def get_admin_documents():
-        """Retrieve admin documents using pre-generated embedding."""
-        try:
-            documents = find_similar_documents_vector_search(query_vector)
-            safe_log_info(f"Found {len(documents)} admin documents")
-            return documents
-        except Exception as e:
-            safe_log_error(f"Error in admin document search: {e}", exc_info=True)
-            return []
-    
-    try:
-        search_start = time.time()
-        
-        # Run both searches in parallel with shared embedding
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            user_future = executor.submit(get_user_documents)
-            admin_future = executor.submit(get_admin_documents)
-            
-            user_docs = []
-            admin_docs = []
-            
-            # Collect results as they complete
-            for future in as_completed([user_future, admin_future]):
-                try:
-                    if future == user_future:
-                        user_docs = future.result()
-                    elif future == admin_future:
-                        admin_docs = future.result()
-                except Exception as e:
-                    safe_log_error(f"Error in parallel document retrieval: {e}")
-        
-        search_time = time.time() - search_start
-        total_time = time.time() - start_time
-        safe_log_info(f"Parallel document retrieval completed in {search_time:.3f}s (total: {total_time:.3f}s)")
-        
-        return {
-            "user_documents": user_docs,
-            "admin_documents": admin_docs
-        }
-        
-    except Exception as e:
-        safe_log_error(f"Error in find_documents_parallel: {e}", exc_info=True)
-        return {
-            "user_documents": [],
-            "admin_documents": []
+            "user_documents": user_future.result(),
+            "admin_documents": admin_future.result()
         }
 
 @tool
@@ -209,299 +148,113 @@ def find_document_from_user(search_query: str, uploader_username: str) -> list[d
     """
     Tìm kiếm tài liệu từ người dùng
     """
-    safe_log_info("--- Running Tool: find_document_from_user ---")
-    safe_log_info(f"Searching user documents for query: '{search_query}' and uploader: '{uploader_username}'")
-    
-    try:
-        query_vector = get_embedding(search_query)
-        if not query_vector:
-            logger.error("Failed to generate embedding for search query")
-            return []
-            
-        documents = find_similar_documents_hybrid_search(query_vector, search_query, uploader_username)
-        safe_log_info(f"Found {len(documents)} user documents")
-        
-        return documents
-    except Exception as e:
-        safe_log_error(f"Error in find_document_from_user: {e}", exc_info=True)
-        return []
-    
+    return find_similar_documents_hybrid_search(get_embedding(search_query), search_query, uploader_username)
+
 @tool
 def find_document_from_admin(search_query: str, uploader_username: str) -> list[dict]:
     """
-    Tìm kiếm tài liệu từ admin
+    Tìm kiếm tài liệu từ admin (uploader_username không dùng: kho admin là kho chung)
     """
-    safe_log_info("--- Running Tool: find_document_from_admin ---")
-    safe_log_info(f"Searching admin documents for query: '{search_query}' (uploader_username parameter ignored for admin search)")
-    
+    return find_admin_documents_hybrid_search(get_embedding(search_query), search_query)
+
+
+_SMALL_TALK_PATTERNS = {
+    "greeting": [
+        r'^\s*(xin\s+chào|chào\s+bạn|chào|xin\s+chao|chao)\s*[!.]*\s*$',
+        r'^\s*(hi|hello|hey|good\s+morning|good\s+afternoon|good\s+evening)\s*[!.]*\s*$',
+        r'^\s*(chào\s+buổi\s+sáng|chào\s+buổi\s+chiều|chào\s+buổi\s+tối)\s*[!.]*\s*$',
+        r'^\s*(hế\s*lô|hể\s*lô|hêlô|helo)\s*[!.]*\s*$',
+        r'^\s*(alo|a\s*lo|alô)\s*[!.]*\s*$'
+    ],
+    "farewell": [
+        r'^\s*(tạm\s+biệt|tam\s+biet|goodbye|bye|see\s+you|hẹn\s+gặp\s+lại)\s*[!.]*\s*$',
+        r'^\s*(chào\s+tạm\s+biệt|gặp\s+lại\s+sau|bye\s+bye)\s*[!.]*\s*$',
+        r'^\s*(cảm\s+ơn\s+và\s+tạm\s+biệt|thanks\s+and\s+bye)\s*[!.]*\s*$'
+    ],
+    "general_chat": [
+        r'^\s*(bạn\s+khỏe\s+không|how\s+are\s+you|what\'s\s+up|whats\s+up)\s*[?!.]*\s*$',
+        r'^\s*(bạn\s+tên\s+gì|tên\s+của\s+bạn|what\'s\s+your\s+name|whats\s+your\s+name)\s*[?!.]*\s*$',
+        r'^\s*(cảm\s+ơn|thank\s+you|thanks|thank)\s*[!.]*\s*$',
+        r'^\s*(ok|okay|oke|được\s+rồi|tốt)\s*[!.]*\s*$'
+    ],
+}
+
+
+class QueryPlan(TypedDict):
+    needs_retrieval: bool
+    query_type: str
+    search_query: str
+
+
+def _parse_json(text: str) -> Any:
+    return json.loads(text.replace("```json", "").replace("```", "").strip())
+
+
+def _format_history(history: Sequence[BaseMessage]) -> str:
+    return "\n".join(
+        f"{'Người dùng' if isinstance(msg, HumanMessage) else 'Trợ lý'}: {msg.content[:500]}" for msg in history
+    )
+
+
+def plan_query(user_query: str, history: Sequence[BaseMessage]) -> QueryPlan:
+    """
+    Decide whether documents are needed and turn a follow-up into a standalone question.
+
+    The LLM is only needed when there is a conversation the question may refer to.
+    """
+    normalized_query = user_query.lower().strip()
+    for query_type, patterns in _SMALL_TALK_PATTERNS.items():
+        if any(re.search(pattern, normalized_query) for pattern in patterns):
+            return {"needs_retrieval": False, "query_type": query_type, "search_query": user_query}
+
+    default: QueryPlan = {"needs_retrieval": True, "query_type": "knowledge_query", "search_query": user_query}
+    if not history:
+        return default
+
+    prompt = f"""Bạn chuẩn bị câu hỏi cho hệ thống tìm kiếm tài liệu.
+
+HỘI THOẠI TRƯỚC ĐÓ:
+{_format_history(history)}
+
+TIN NHẮN MỚI:
+{user_query}
+
+1. query_type: "general_chat" nếu tin nhắn chỉ là trò chuyện, hoặc chỉ hỏi về chính cuộc hội thoại này; ngược lại là "knowledge_query".
+2. search_query: viết lại tin nhắn mới thành câu hỏi đầy đủ, tự hiểu được khi không có hội thoại. Thay "nó", "cái đó", "còn ... thì sao" bằng đối tượng cụ thể. Giữ nguyên ngôn ngữ, tên riêng và con số. Nếu đã đầy đủ thì giữ nguyên.
+
+Chỉ trả về JSON: {{"query_type": "...", "search_query": "..."}}"""
     try:
-        query_vector = get_embedding(search_query)
-        if not query_vector:
-            logger.error("Failed to generate embedding for search query")
-            return []
-            
-        documents = find_similar_documents_vector_search(query_vector)
-        safe_log_info(f"Found {len(documents)} admin documents")
-        
-        return documents
-    except Exception as e:
-        safe_log_error(f"Error in find_document_from_admin: {e}", exc_info=True)
-        return []  
-      
-@tool
-def rerank_documents(user_question: str, documents: list[dict]) -> list[dict]:
-    """
-    Rerank documents based on relevance to user question using Gemini API.
-    """
-    if not documents:
+        result = _parse_json(_call_llm_proxy(prompt))
+        query_type, search_query = result["query_type"], result["search_query"]
+        if query_type not in ("general_chat", "knowledge_query") or not isinstance(search_query, str):
+            raise ValueError(f"unexpected plan: {result}")
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        # The original wording is still a usable search query.
+        safe_log_error(f"Query planning failed, searching with the original question: {error}")
+        return default
+    return {
+        "needs_retrieval": query_type == "knowledge_query",
+        "query_type": query_type,
+        "search_query": search_query.strip() or user_query,
+    }
+
+
+def suggest_queries(question: str) -> list[str]:
+    """Break a question down, or rephrase it, for a second search."""
+    prompt = f"""Tìm kiếm tài liệu cho câu hỏi dưới đây chưa ra đủ thông tin.
+Nếu câu hỏi gồm nhiều ý, tách thành các câu hỏi con. Nếu chỉ có một ý, diễn đạt lại bằng từ ngữ khác có thể xuất hiện trong tài liệu.
+
+CÂU HỎI: {question}
+
+Chỉ trả về JSON là danh sách tối đa 3 chuỗi: ["...", "..."]"""
+    try:
+        queries = _parse_json(_call_llm_proxy(prompt))
+        if not isinstance(queries, list):
+            raise ValueError(f"unexpected queries: {queries}")
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        safe_log_error(f"Query expansion failed, keeping the first search: {error}")
         return []
-
-    # Limit to top 12 documents to prevent hitting the 8192 token limit of the LLM Proxy
-    docs_for_prompt = []
-    for doc in documents[:12]:
-        doc['_id'] = str(doc['_id'])
-        content = doc.get('content', '')
-        if len(content) > 1200:
-            content = content[:1200] + "... [NỘI DUNG ĐÃ BỊ CẮT BỚT ĐỂ TRÁNH QUÁ GIỚI HẠN TOKEN]"
-        docs_for_prompt.append({
-            "id": doc['_id'],
-            "content": content
-        })
-
-    prompt = f"""
-    ### VAI TRÒ VÀ NHIỆM VỤ CHUYÊN SÂU ###
-    Bạn là một hệ thống Phân loại và Xếp hạng Mức độ Liên quan (Relevance Classification and Ranking System) cực kỳ chính xác.
-    Nhiệm vụ của bạn KHÔNG PHẢI là trả lời câu hỏi. Nhiệm vụ của bạn là ĐÁNH GIÁ và CHẤM ĐIỂM từng tài liệu dựa trên mức độ chúng giúp trả lời câu hỏi được cung cấp.
-
-    ### QUY TRÌNH SUY LUẬN (CHO MỖI TÀI LIỆU) ###
-    1.  Đọc kỹ và hiểu sâu [CÂU HỎI CỦA NGƯỜI DÙNG].
-    2.  Đọc kỹ nội dung của tài liệu đang xét.
-    3.  Tự đặt câu hỏi: "Tài liệu này có chứa thông tin trực tiếp và đầy đủ để trả lời câu hỏi không? Hay nó chỉ cung cấp thông tin nền tảng? Hay nó gần như không liên quan?".
-    4.  Dựa trên câu trả lời, chọn một điểm số từ [BẢNG CHẤM ĐIỂM] dưới đây.
-
-    ### BẢNG CHẤM ĐIỂM CHI TIẾT (SCORING RUBRIC) ###
-    - **1.0 (Rất cao):** Tài liệu chứa câu trả lời trực tiếp, đầy đủ và rõ ràng cho câu hỏi.
-    - **0.7 (Cao):** Tài liệu không trả lời thẳng nhưng chứa thông tin cốt lõi, gần như không thể thiếu để suy ra câu trả lời.
-    - **0.4 (Trung bình):** Tài liệu có liên quan, đề cập đến các chủ đề hoặc từ khóa trong câu hỏi nhưng không đi vào chi tiết hoặc không trả lời trực tiếp.
-    - **0.1 (Thấp):** Tài liệu có vẻ liên quan ở bề mặt (ví dụ: chung chủ đề) nhưng thực chất không hữu ích để trả lời câu hỏi.
-    - **0.0 (Không liên quan):** Tài liệu nói về một chủ đề hoàn toàn khác.
-
-    ### QUY TẮC ĐỊNH DẠNG ĐẦU RA (OUTPUT FORMAT RULES) ###
-    - Kết quả BẮT BUỘC phải là một chuỗi JSON duy nhất, là một danh sách các object.
-    - Mỗi object BẮT BUỘC phải có hai key: "id" (dạng chuỗi, lấy từ input), và "new_score" (dạng số thực).
-    - TUYỆT ĐỐI KHÔNG thêm bất kỳ văn bản, ghi chú, hay lời giải thích nào khác. Chỉ trả về chuỗi JSON.
-
-    ### VÍ DỤ MẪU (FEW-SHOT EXAMPLE) ###
-    [VÍ DỤ ĐẦU VÀO]
-    CÂU HỎI:
-    Làm thế nào để tạo môi trường ảo trong Python?
-
-    DANH SÁCH TÀI LIỆU:
-    [
-      {{
-        "id": "doc1",
-        "uploader_username": "user1",
-        "content": "Để tạo môi trường ảo, hãy dùng lệnh `python -m venv myenv`."
-      }},
-      {{
-        "id": "doc2",
-        "uploader_username": "user2",
-        "content": "Python là một ngôn ngữ lập trình phổ biến."
-      }}
-    ]
-    [VÍ DỤ KẾT QUẢ JSON]
-    [
-      {{
-        "id": "doc1",
-        "uploader_username": "user1",
-        "new_score": 1.0
-      }},
-      {{
-        "id": "doc2",
-        "uploader_username": "user2",
-        "new_score": 0.1
-      }}
-    ]
-
-    ---
-    [BẮT ĐẦU DỮ LIỆU THỰC TẾ]
-
-    ### DỮ LIỆU ĐẦU VÀO ###
-    [CÂU HỎI]
-    {user_question}
-
-    [DANH SÁCH TÀI LIỆU]
-    {json.dumps(docs_for_prompt, ensure_ascii=False, indent=2)}
-
-    ### KẾT QUẢ JSON ###
-    """
-
-    try:
-        response_text = _call_llm_proxy(prompt, temperature=0.1, thinking=False)
-        cleaned_response_text = response_text.strip().replace("```json", "").replace("```", "")
-        rerank_results = json.loads(cleaned_response_text)
-
-        scores_map = {item['id']: item['new_score'] for item in rerank_results}
-        for doc in documents:
-            doc['new_score'] = scores_map.get(doc['_id'], 0)
-
-        reranked_documents = sorted(documents, key=lambda x: x['new_score'], reverse=True)
-
-        return reranked_documents
-
-    except Exception as e:
-        safe_log_error(f"Error in rerank_documents: {e}")
-        return documents
-
-@tool
-def classify_query_type(user_query: str) -> Dict[str, Any]:
-    """
-    Phân loại câu hỏi của người dùng để xác định xem có cần truy vấn kiến thức hay không.
-    Classifies user query to determine if knowledge retrieval is needed.
-    
-    Args:
-        user_query: Câu hỏi của người dùng / User's question
-        
-    Returns:
-        Dict with:
-        - needs_retrieval (bool): True if query needs knowledge retrieval
-        - query_type (str): Type of query (greeting, farewell, general_chat, knowledge_query)
-        - confidence (float): Confidence score of classification
-    """
-    safe_log_info("--- Running Tool: classify_query_type ---")
-    safe_log_info(f"Classifying query: '{user_query}'")
-
-    try:
-        # Normalize query for better matching
-        normalized_query = user_query.lower().strip()
-        
-        # Enhanced patterns for better matching
-        greeting_patterns = [
-            r'^\s*(xin\s+chào|chào\s+bạn|chào|xin\s+chao|chao)\s*[!.]*\s*$',
-            r'^\s*(hi|hello|hey|good\s+morning|good\s+afternoon|good\s+evening)\s*[!.]*\s*$',
-            r'^\s*(chào\s+buổi\s+sáng|chào\s+buổi\s+chiều|chào\s+buổi\s+tối)\s*[!.]*\s*$',
-            r'^\s*(hế\s*lô|hể\s*lô|hêlô|helo)\s*[!.]*\s*$',
-            r'^\s*(alo|a\s*lo|alô)\s*[!.]*\s*$'
-        ]
-        
-        farewell_patterns = [
-            r'^\s*(tạm\s+biệt|tam\s+biet|goodbye|bye|see\s+you|hẹn\s+gặp\s+lại)\s*[!.]*\s*$',
-            r'^\s*(chào\s+tạm\s+biệt|gặp\s+lại\s+sau|bye\s+bye)\s*[!.]*\s*$',
-            r'^\s*(cảm\s+ơn\s+và\s+tạm\s+biệt|thanks\s+and\s+bye)\s*[!.]*\s*$'
-        ]
-        
-        general_chat_patterns = [
-            r'^\s*(bạn\s+khỏe\s+không|how\s+are\s+you|what\'s\s+up|whats\s+up)\s*[?!.]*\s*$',
-            r'^\s*(bạn\s+tên\s+gì|tên\s+của\s+bạn|what\'s\s+your\s+name|whats\s+your\s+name)\s*[?!.]*\s*$',
-            r'^\s*(cảm\s+ơn|thank\s+you|thanks|thank)\s*[!.]*\s*$',
-            r'^\s*(ok|okay|oke|được\s+rồi|tốt)\s*[!.]*\s*$'
-        ]
-
-        # Check for greetings first (highest priority)
-        for pattern in greeting_patterns:
-            if re.search(pattern, normalized_query):
-                safe_log_info(f"Query '{user_query}' classified as GREETING with high confidence")
-                return {
-                    "needs_retrieval": False,
-                    "query_type": "greeting",
-                    "confidence": 0.95
-                }
-
-        # Check for farewells
-        for pattern in farewell_patterns:
-            if re.search(pattern, normalized_query):
-                safe_log_info(f"Query '{user_query}' classified as FAREWELL with high confidence")
-                return {
-                    "needs_retrieval": False,
-                    "query_type": "farewell",
-                    "confidence": 0.95
-                }
-
-        # Check for general chat
-        for pattern in general_chat_patterns:
-            if re.search(pattern, normalized_query):
-                safe_log_info(f"Query '{user_query}' classified as GENERAL_CHAT with high confidence")
-                return {
-                    "needs_retrieval": False,
-                    "query_type": "general_chat",
-                    "confidence": 0.90
-                }
-
-        # Additional simple checks for very short queries
-        if len(normalized_query) <= 3:
-            common_short_greetings = ['hi', 'hey', 'yo', 'chào', 'xin chào']
-            if normalized_query in common_short_greetings:
-                safe_log_info(f"Query '{user_query}' classified as SHORT GREETING")
-                return {
-                    "needs_retrieval": False,
-                    "query_type": "greeting",
-                    "confidence": 0.90
-                }
-
-        # For more complex classification, use Gemini API
-        safe_log_info(f"Using Gemini API for complex classification of: '{user_query}'")
-        
-        prompt = f"""
-        Phân tích câu hỏi sau và xác định xem có cần truy vấn kiến thức để trả lời không:
-
-        Câu hỏi: "{user_query}"
-
-        Hãy phân loại thành một trong các dạng sau:
-        1. **greeting** - Câu chào hỏi đơn giản (xin chào, hi, hello, chào bạn, v.v.)
-        2. **farewell** - Câu tạm biệt (tạm biệt, bye, goodbye, v.v.)
-        3. **general_chat** - Trò chuyện chung (hỏi thăm sức khỏe, cảm ơn, v.v.)
-        4. **knowledge_query** - Câu hỏi cần kiến thức cụ thể
-
-        QUY TẮC QUAN TRỌNG:
-        - Nếu là câu chào hỏi đơn giản → needs_retrieval = false
-        - Nếu là câu tạm biệt → needs_retrieval = false  
-        - Nếu là trò chuyện chung → needs_retrieval = false
-        - Chỉ khi nào thực sự cần thông tin cụ thể → needs_retrieval = true
-
-        Trả về kết quả dưới dạng JSON chính xác:
-        {{
-            "needs_retrieval": boolean,
-            "query_type": string,
-            "confidence": float
-        }}
-        """
-
-        result_text = _call_llm_proxy(prompt, temperature=0.1, thinking=False).strip()
-        
-        # Clean up response text
-        result_text = result_text.replace("```json", "").replace("```", "").strip()
-        
-        try:
-            result = json.loads(result_text)
-            safe_log_info(f"Gemini API classification result: {result}")
-            
-            # Validation
-            if not isinstance(result.get('needs_retrieval'), bool):
-                raise ValueError("needs_retrieval must be boolean")
-            if result.get('query_type') not in ['greeting', 'farewell', 'general_chat', 'knowledge_query']:
-                raise ValueError("Invalid query_type")
-            if not isinstance(result.get('confidence'), (int, float)):
-                raise ValueError("confidence must be numeric")
-                
-            return result
-            
-        except (json.JSONDecodeError, ValueError) as e:
-            safe_log_error(f"Failed to parse Gemini API response: {e}. Raw response: {result_text}")
-            # Fall back to knowledge query
-            return {
-                "needs_retrieval": True,
-                "query_type": "knowledge_query",
-                "confidence": 0.5
-            }
-
-    except Exception as e:
-        safe_log_error(f"Error in classify_query_type: {e}")
-        # Default to knowledge query if classification fails
-        return {
-            "needs_retrieval": True,
-            "query_type": "knowledge_query",
-            "confidence": 0.5
-        }
+    return [query.strip() for query in queries if isinstance(query, str) and query.strip()][:3]
 
 @tool
 def direct_response(user_query: str, query_type: str = "general_chat") -> str:

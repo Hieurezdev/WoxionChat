@@ -1,21 +1,27 @@
+import json
 import os
 import time
 import logging
 import hashlib
-from typing import Optional
+import re
+import uuid
+from typing import Iterator, Optional
 
-from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Request, HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage
 
-from .agent import AgentState
+from .agent import AgentState, summarize_history
 from .memory import MemoryManager
-from .db import get_embedding, find_similar_documents_hybrid_search, find_similar_documents_vector_search
+from .db import get_embedding, find_admin_documents_hybrid_search, find_similar_documents_hybrid_search
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Shown when an answer has no [n] citation.
+UNCITED_SOURCES = 5
 
 
 # ── Pydantic request / response models ──────────────────────────────────────
@@ -77,118 +83,121 @@ def health_check():
     return health_status
 
 
+def _initial_state(query: str, user_id: str) -> AgentState:
+    return {
+        "input": query,
+        "user_id": user_id,
+        "messages": [HumanMessage(content=query)],
+        "memory_manager": None,
+        "short_term_memory": None,
+        "user_preferences": None,
+        "conversation_summaries": None,
+        "needs_retrieval": None,
+        "query_type": None,
+        "search_query": None,
+        "documents": None,
+    }
+
+
+def _prepare_chat(body: ChatRequest, request: Request):
+    """Validate the request; return the graph, its input and the request id."""
+    if not body.message.strip():
+        raise HTTPException(status_code=400, detail="Empty query not allowed")
+    graph = _get_agent_graph()
+    if graph is None:
+        raise HTTPException(status_code=503, detail="Agent graph not initialised yet")
+    user_id = body.user_id or generate_user_id(request)
+    return graph, _initial_state(body.message, user_id), uuid.uuid4().hex[:8]
+
+
+def _shown_sources(answer: str, documents: list[dict]) -> list[tuple[int, dict]]:
+    """Sources the answer cites; the best ones when it cites none."""
+    numbered = list(enumerate(documents, start=1))
+    cited = {int(number) for number in re.findall(r"\[(\d+)\]", answer)}
+    return [item for item in numbered if item[0] in cited] or numbered[:UNCITED_SOURCES]
+
+
+def _chat_payload(final_state: AgentState, request_id: str, start_time: float) -> dict:
+    answer = final_state["messages"][-1].content
+    return {
+        "request_id": request_id,
+        "user_id": final_state["user_id"],
+        "response": answer,
+        "sources": [
+            {
+                "number": number,
+                "title": doc.get("title") or "",
+                "page": doc.get("page"),
+                "content": doc["content"],
+            }
+            for number, doc in _shown_sources(answer, final_state.get("documents") or [])
+        ],
+        "success": True,
+        "memory_stats": {
+            "short_term_messages": len(final_state.get("short_term_memory") or []),
+            "user_preferences_loaded": bool(final_state.get("user_preferences")),
+            "conversation_summaries": len(final_state.get("conversation_summaries") or []),
+        },
+        "timing": {"total_seconds": round(time.time() - start_time, 3)},
+    }
+
+
+def _chat_error_payload(error: Exception, request_id: str, start_time: float) -> dict:
+    return {
+        "request_id": request_id,
+        "error": f"Lỗi thực thi agent: {type(error).__name__}. Xem log (ID: {request_id}).",
+        "success": False,
+        "timing": {"total_seconds": round(time.time() - start_time, 3)},
+    }
+
+
+def _summarize_if_due(final_state: AgentState) -> None:
+    memory_manager = final_state.get("memory_manager")
+    if memory_manager and memory_manager.is_summary_due(final_state["user_id"]):
+        summarize_history(memory_manager, final_state["user_id"])
+
+
 @router.post("/chat")
-def chat(body: ChatRequest, request: Request):
-    request_id = hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
+def chat(body: ChatRequest, request: Request, background_tasks: BackgroundTasks):
     start_time = time.time()
-
+    graph, initial_state, request_id = _prepare_chat(body, request)
     try:
-        query = body.message
-        if not query or not query.strip():
-            raise HTTPException(status_code=400, detail="Empty query not allowed")
+        final_state = graph.invoke(initial_state)
+    except Exception as error:
+        logger.error(f"Request {request_id}: Error invoking LangGraph: {error}", exc_info=True)
+        return JSONResponse(status_code=500, content=_chat_error_payload(error, request_id, start_time))
 
-        user_id = body.user_id or generate_user_id(request)
-        logger.info(f"Request {request_id}: Processing query for user {user_id}: '{query[:100]}...'")
+    background_tasks.add_task(_summarize_if_due, final_state)
+    return _chat_payload(final_state, request_id, start_time)
 
-        graph = _get_agent_graph()
-        if graph is None:
-            raise HTTPException(status_code=503, detail="Agent graph not initialised yet")
 
-        graph_start_time = time.time()
+@router.post("/chat/stream")
+def chat_stream(body: ChatRequest, request: Request, background_tasks: BackgroundTasks):
+    """Same as /chat, as one JSON object per line: "token" events, then "done" or "error"."""
+    start_time = time.time()
+    graph, initial_state, request_id = _prepare_chat(body, request)
+    final_state: dict = {}
 
-        initial_state: AgentState = {
-            "input": query,
-            "messages": [HumanMessage(content=query)],
-            "context": None,
-            "user_id": user_id,
-            "message_count": 0,
-            "summarize_text": None,
-            "need_summarize": False,
-            "agent_output_message": None,
-            "memory_manager": None,
-            "short_term_memory": None,
-            "user_preferences": None,
-            "conversation_summaries": None,
-        }
-
-        config = {"recursion_limit": 30}
-        final_state = None
+    def events() -> Iterator[str]:
         try:
-            final_state = graph.invoke(initial_state, config=config)
-        except Exception as graph_error:
-            logger.error(f"Request {request_id}: Error invoking LangGraph: {graph_error}", exc_info=True)
-            error_msg = f"Lỗi thực thi agent: {type(graph_error).__name__}. Xem log (ID: {request_id})."
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "request_id": request_id,
-                    "user_id": user_id,
-                    "error": error_msg,
-                    "success": False,
-                    "timing": {"total_seconds": round(time.time() - start_time, 3)},
-                },
-            )
+            for mode, item in graph.stream(initial_state, stream_mode=["messages", "values"]):
+                if mode == "values":
+                    final_state.update(item)
+                    continue
+                message, metadata = item
+                is_answer = metadata["langgraph_node"] in ("agent", "direct_response")
+                if is_answer and isinstance(message, AIMessageChunk) and message.content:
+                    yield json.dumps({"type": "token", "text": message.content}, ensure_ascii=False) + "\n"
+            payload = {"type": "done", **_chat_payload(final_state, request_id, start_time)}
+        except Exception as error:
+            logger.error(f"Request {request_id}: Error streaming LangGraph: {error}", exc_info=True)
+            final_state.clear()
+            payload = {"type": "error", **_chat_error_payload(error, request_id, start_time)}
+        yield json.dumps(payload, ensure_ascii=False) + "\n"
 
-        graph_time = time.time() - graph_start_time
-        logger.info(f"Request {request_id}: LangGraph processing took {graph_time:.3f}s")
-
-        response_content = (
-            f"Lỗi: Không thể xử lý yêu cầu, không tìm thấy phản hồi cuối cùng (ID: {request_id})."
-        )
-        final_ai_message = None
-        if final_state and final_state.get("messages"):
-            messages = final_state["messages"]
-            last_message = messages[-1]
-            if isinstance(last_message, ToolMessage) and "Validation successful" in last_message.content:
-                if len(messages) > 1:
-                    final_ai_message = messages[-2]
-            elif isinstance(last_message, AIMessage) and not last_message.tool_calls:
-                final_ai_message = last_message
-
-            if isinstance(final_ai_message, AIMessage):
-                response_content = final_ai_message.content
-        else:
-            logger.error(f"Request {request_id}: Final state is missing or has no messages. State: {final_state}")
-
-        total_time = time.time() - start_time
-
-        memory_stats = {}
-        if final_state and final_state.get("memory_manager"):
-            try:
-                memory_stats = {
-                    "short_term_messages": len(final_state.get("short_term_memory", [])),
-                    "user_preferences_loaded": bool(final_state.get("user_preferences")),
-                    "conversation_summaries": len(final_state.get("conversation_summaries", [])),
-                }
-            except Exception as e:
-                logger.warning(f"Error collecting memory stats: {e}")
-
-        return {
-            "request_id": request_id,
-            "user_id": user_id,
-            "response": response_content,
-            "success": final_ai_message is not None,
-            "memory_stats": memory_stats,
-            "timing": {
-                "total_seconds": round(total_time, 3),
-                "graph_processing_seconds": round(graph_time, 3),
-            },
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        total_time = time.time() - start_time
-        logger.error(f"Request {request_id}: Unexpected error: {e}", exc_info=True)
-        return JSONResponse(
-            status_code=500,
-            content={
-                "request_id": request_id,
-                "error": f"An internal server error occurred: {type(e).__name__}. Check logs (ID: {request_id}).",
-                "success": False,
-                "timing": {"total_seconds": round(total_time, 3)},
-            },
-        )
+    # Runs once the whole answer has been sent.
+    background_tasks.add_task(_summarize_if_due, final_state)
+    return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
 @router.get("/memory/{user_id}")
@@ -268,23 +277,13 @@ def search_user_documents(body: SearchRequest, request: Request):
 
         logger.info(f"Searching documents for user_id: {user_id}, query: '{search_query}'")
 
-        results = []
-        if search_type == "hybrid" and search_query:
-            query_embedding = get_embedding(search_query)
-            if query_embedding:
-                results = find_similar_documents_hybrid_search(
-                    query_vector=query_embedding,
-                    search_query=search_query,
-                    uploader_username=user_id,
-                    limit=limit,
-                )
-        elif search_type == "vector" and search_query:
-            query_embedding = get_embedding(search_query)
-            if query_embedding:
-                results = find_similar_documents_vector_search(
-                    query_vector=query_embedding,
-                    limit=limit,
-                )
+        if search_query:
+            results = find_similar_documents_hybrid_search(
+                query_vector=get_embedding(search_query),
+                search_query=search_query,
+                uploader_username=user_id,
+                limit=limit,
+            )
         else:
             from .db import get_db
             db = get_db()
@@ -318,11 +317,7 @@ def search_admin_documents(body: AdminSearchRequest, request: Request):
 
         logger.info(f"Searching admin documents for user_id: {user_id}, query: '{search_query}'")
 
-        query_embedding = get_embedding(search_query)
-        if not query_embedding:
-            raise HTTPException(status_code=500, detail="Failed to generate embedding for query")
-
-        results = find_similar_documents_vector_search(query_vector=query_embedding, limit=limit)
+        results = find_admin_documents_hybrid_search(get_embedding(search_query), search_query, limit)
 
         return {
             "user_id": user_id,

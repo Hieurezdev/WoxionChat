@@ -343,6 +343,14 @@ class MemoryManager:
         summaries = self.load_long_term_memory(user_id, 'conversation_summaries') or []
         return summaries[-limit:] if summaries else []
     
+    def is_summary_due(self, user_id: str) -> bool:
+        """Count one conversation turn; true on every SUMMARY_EVERY_TURNS-th turn."""
+        settings = get_settings()
+        key = f"turns:{user_id}"
+        turns = self.redis_client.incr(key)
+        self.redis_client.expire(key, settings.LONG_TERM_MEMORY_TTL)
+        return turns % settings.SUMMARY_EVERY_TURNS == 0
+
     # User Preferences Methods
     def save_user_preferences(self, user_id: str, preferences: Dict[str, Any]) -> bool:
         """Save user preferences to long-term memory."""

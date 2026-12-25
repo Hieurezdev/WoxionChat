@@ -1,0 +1,9 @@
+{% if status == 'ready' %}
+<span class="status-pill ready"><span class="status-dot-green"></span><span>Ready</span></span>
+{% elif status == 'processing' %}
+<span class="status-pill processing"><i class="fas fa-spinner fa-spin" style="font-size: 0.7rem;"></i><span>Processing</span></span>
+{% elif status == 'failed' %}
+<span class="status-pill failed"><i class="fas fa-circle" style="font-size: 0.5rem;"></i><span>Failed</span></span>
+{% else %}
+<span class="status-pill uploaded"><i class="fas fa-arrow-up" style="font-size: 0.7rem;"></i><span>Uploaded</span></span>
+{% endif %}

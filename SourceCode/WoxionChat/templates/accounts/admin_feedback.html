@@ -35,22 +35,22 @@
                 {% for fb in feedbacks %}
                 <tr>
                     <td>
-                        <strong style="font-size: 0.88rem;">{{ fb.user_id|default:"Anonymous" }}</strong>
+                        <strong style="font-size: 0.88rem;">{{ fb.username|default:fb.user_id|default:"Anonymous" }}</strong>
                         <div style="font-size: 0.74rem; color: var(--text-muted);">{{ fb.session_id|slice:":18" }}...</div>
                     </td>
                     <td>
-                        <span class="status-pill {% if fb.survey_data.satisfaction >= '4' %}ready{% elif fb.survey_data.satisfaction == '3' %}uploaded{% else %}failed{% endif %}">
-                            {{ fb.survey_data.satisfaction|default:"—" }} ★
+                        <span class="status-pill {% if fb.satisfaction >= '4' %}ready{% elif fb.satisfaction == '3' %}uploaded{% else %}failed{% endif %}">
+                            {{ fb.satisfaction|default:"—" }} ★
                         </span>
                     </td>
                     <td>
-                        <span class="status-pill uploaded">{{ fb.survey_data.ocr_accuracy|default:"—" }}</span>
+                        <span class="status-pill uploaded">{{ fb.ocr_accuracy|default:"—" }}</span>
                     </td>
                     <td style="max-width: 300px; line-height: 1.4;">
-                        {{ fb.survey_data.comments|default:"No comment provided." }}
+                        {{ fb.comments|default:"No comment provided." }}
                     </td>
                     <td>
-                        {{ fb.timestamp|date:"M d, Y H:i"|default:fb.timestamp }}
+                        {{ fb.timestamp }}
                     </td>
                 </tr>
                 {% empty %}

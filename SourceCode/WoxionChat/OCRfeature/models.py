@@ -75,7 +75,8 @@ class UploadedFile(me.Document):
 
     @property
     def filename(self):
-        return self.file.filename if self.file else ""
+        # The stored name saves one GridFS query per file.
+        return self.original_filename or (self.file.filename if self.file else "")
     
     @property
     def extension(self):

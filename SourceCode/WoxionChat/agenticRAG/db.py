@@ -1,9 +1,10 @@
 import os
 import logging
 import pymongo
+from bson import ObjectId
 from google import genai
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import time
 import hashlib
 from functools import lru_cache
@@ -69,8 +70,10 @@ def init_db(app):
             retryReads=True
         )
         client.admin.command('ping')
-        db_client = client.get_database('local-bot')
-        safe_log_info("Connected to MongoDB and database 'local-bot' is selected.")
+        # Must be the database Django writes the chunks to (see WoxionChat/settings.py).
+        db_name = os.environ.get('MONGODB_ATLAS_DB', 'local-bot')
+        db_client = client.get_database(db_name)
+        safe_log_info(f"Connected to MongoDB and database '{db_name}' is selected.")
     except Exception as e:
         safe_log_error(f"Failed to connect to MongoDB: {e}")
         raise
@@ -139,7 +142,7 @@ def get_embedding(text, model='BAAI/bge-m3'):
         return embedding
     except Exception as e:
         safe_log_error(f"Error getting BGE-M3 embedding: {e}", exc_info=True)
-        return None
+        raise
 
 def get_embedding_batch(texts, model='BAAI/bge-m3'):
     """Get embeddings for multiple texts efficiently in batches using BGE-M3."""
@@ -187,298 +190,149 @@ def get_embedding_batch(texts, model='BAAI/bge-m3'):
     
     return results
 
-def _regex_fallback_search(collection, query_text, uploader_username=None, limit=10):
-    import re
-    safe_log_info(f"Running regex fallback search for: '{query_text}'")
-    query_clean = query_text.strip() if query_text else ""
-    if not query_clean:
-        return []
-        
-    query_filter = {}
-    if uploader_username:
-        query_filter["uploader_username"] = uploader_username
+USER_COLLECTION = "user_documents_chunking"
+ADMIN_COLLECTION = "admin_documents_chunking"
+FILES_COLLECTION = "uploaded_files"
 
-    # Attempt 1: Exact phrase match (case-insensitive)
-    try:
-        exact_filter = dict(query_filter)
-        exact_filter["content"] = {"$regex": re.escape(query_clean), "$options": "i"}
-        results = list(collection.find(exact_filter).limit(limit))
-        if results:
-            safe_log_info(f"Regex exact match found {len(results)} docs")
-            return [{
-                '_id': doc['_id'],
-                'content': doc.get('content', ''),
-                'uploader_username': doc.get('uploader_username', ''),
-                'score': 0.5
-            } for doc in results]
-    except Exception as e:
-        safe_log_error(f"Regex exact match failed: {e}")
+# Atlas recommends scanning at least 20 candidates per returned result.
+_CANDIDATES_PER_RESULT = 20
+# Standard Reciprocal Rank Fusion constant: damps the advantage of the very first ranks.
+_RRF_K = 60
 
-    # Attempt 2: Match any of the important keywords
-    try:
-        words = [w for w in re.split(r'\s+', query_clean) if len(w) > 2]
-        if words:
-            pattern = "|".join([re.escape(w) for w in words])
-            keyword_filter = dict(query_filter)
-            keyword_filter["content"] = {"$regex": pattern, "$options": "i"}
-            results = list(collection.find(keyword_filter).limit(limit))
-            if results:
-                safe_log_info(f"Regex keyword match found {len(results)} docs")
-                return [{
-                    '_id': doc['_id'],
-                    'content': doc.get('content', ''),
-                    'uploader_username': doc.get('uploader_username', ''),
-                    'score': 0.3
-                } for doc in results]
-    except Exception as e:
-        safe_log_error(f"Regex keyword match failed: {e}")
-        
-    # Attempt 3: Return any recent documents as last resort
-    try:
-        results = list(collection.find(query_filter).limit(limit))
-        if results:
-            safe_log_info(f"Regex last resort returned {len(results)} docs")
-            return [{
-                '_id': doc['_id'],
-                'content': doc.get('content', ''),
-                'uploader_username': doc.get('uploader_username', ''),
-                'score': 0.1
-            } for doc in results]
-    except Exception as e:
-        safe_log_error(f"Regex last resort failed: {e}")
-        
-    return []
+_RESULT_FIELDS = {
+    "content": 1,
+    "uploader_username": 1,
+    "source_file": 1,
+    "title": 1,
+    "heading": 1,
+    "page": 1,
+}
 
-def find_similar_documents_hybrid_search(
+
+def reciprocal_rank_fusion(rankings: list[list[dict]], limit: int) -> list[dict]:
+    """Merge ranked lists by rank only, so vector and keyword scores never mix."""
+    documents: dict[str, dict] = {}
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, doc in enumerate(ranking, start=1):
+            doc_id = str(doc["_id"])
+            documents.setdefault(doc_id, doc)
+            scores[doc_id] = scores.get(doc_id, 0.0) + 1 / (_RRF_K + rank)
+    best = sorted(scores, key=lambda doc_id: scores[doc_id], reverse=True)[:limit]
+    return [{**documents[doc_id], "_id": doc_id, "score": scores[doc_id]} for doc_id in best]
+
+
+def _vector_search(
+    collection_name: str, index: str, query_vector: list[float], limit: int, uploader_username: str | None
+) -> list[dict]:
+    search: dict = {
+        "index": index,
+        "path": "embedding",
+        "queryVector": query_vector,
+        "limit": limit,
+        "numCandidates": limit * _CANDIDATES_PER_RESULT,
+    }
+    if uploader_username is not None:
+        search["filter"] = {"uploader_username": {"$eq": uploader_username}}
+    return list(get_db()[collection_name].aggregate([{"$vectorSearch": search}, {"$project": _RESULT_FIELDS}]))
+
+
+def _text_search(
+    collection_name: str, index: str, search_query: str, limit: int, uploader_username: str | None
+) -> list[dict]:
+    compound: dict = {"must": [{"text": {"query": search_query, "path": "content"}}]}
+    pipeline: list[dict] = [{"$search": {"index": index, "compound": compound}}]
+    if uploader_username is not None:
+        compound["filter"] = [{"text": {"query": uploader_username, "path": "uploader_username"}}]
+        # Atlas tokenises the name ("a-b" also matches "a-c"), so enforce the owner exactly.
+        pipeline.append({"$match": {"uploader_username": uploader_username}})
+    pipeline += [{"$limit": limit}, {"$project": _RESULT_FIELDS}]
+    return list(get_db()[collection_name].aggregate(pipeline))
+
+
+def _hybrid_search(
+    collection_name: str,
+    vector_index: str,
+    text_index: str,
     query_vector: list[float],
     search_query: str,
-    uploader_username: str,
-    limit: int = 10,
-    candidates: int = 30,
-    vector_search_index: str = "vector_search_on_users",
-    atlas_search_index: str = "text_search_on_users" 
+    limit: int,
+    uploader_username: str | None,
 ) -> list[dict]:
-    """
-    Hybrid search combining vector and text search with parallel execution.
-    """
-    db = get_db()
-    collection = db['user_documents_chunking']
-    
-    all_results = []
-    
-    def perform_vector_search():
-        """Perform vector search in parallel."""
-        try:
-            vector_pipeline = [
-                {
-                    "$vectorSearch": {
-                        "index": vector_search_index,
-                        "path": "embedding",
-                        "queryVector": query_vector,
-                        "limit": limit,
-                        "numCandidates": candidates,
-                        "filter": {
-                            "uploader_username": {"$eq": uploader_username}
-                        }
-                    }
-                },
-                {
-                    "$project": {
-                        '_id': 1,
-                        'content': 1,
-                        'uploader_username': 1,
-                        "vector_score": {"$meta": "vectorSearchScore"}
-                    }
-                }
-            ]
-            
-            vector_results = list(collection.aggregate(vector_pipeline))
-            safe_log_info(f"Vector search returned {len(vector_results)} results")
-            for doc in vector_results:
-                doc['search_type'] = 'vector'
-                doc['combined_score'] = doc.get('vector_score', 0) * 0.7  # Weight vector score
-            return vector_results
-        except Exception as e:
-            safe_log_warning(f"Vector search failed: {e}")
-            return []
-    
-    def perform_text_search():
-        """Perform text search in parallel."""
-        if not search_query or not search_query.strip():
-            return []
-        
-        try:
-            text_pipeline = [
-                {
-                    "$search": {
-                        "index": atlas_search_index,
-                        "compound": {
-                            "must": [
-                                {
-                                    "text": {
-                                        "query": search_query,
-                                        "path": "content"
-                                    }
-                                },
-                                {
-                                    "text": {
-                                        "query": uploader_username,
-                                        "path": "uploader_username"
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                },
-                {
-                    "$project": {
-                        '_id': 1,
-                        'content': 1,
-                        'uploader_username': 1,
-                        "text_score": {"$meta": "searchScore"}
-                    }
-                }
-            ]
-            
-            text_results = list(collection.aggregate(text_pipeline))
-            safe_log_info(f"Text search returned {len(text_results)} results")
-            for doc in text_results:
-                doc['search_type'] = 'text'
-                doc['combined_score'] = doc.get('text_score', 0) * 0.3  # Weight text score
-            return text_results
-        except Exception as e:
-            safe_log_warning(f"Text search failed: {e}")
-            return []
-    
-    try:
-        # Run both searches in parallel
-        start_time = time.time()
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            vector_future = executor.submit(perform_vector_search)
-            text_future = executor.submit(perform_text_search)
-            
-            # Collect results as they complete
-            for future in as_completed([vector_future, text_future]):
-                try:
-                    results = future.result()
-                    all_results.extend(results)
-                except Exception as e:
-                    safe_log_error(f"Error in parallel search: {e}")
-        
-        search_time = time.time() - start_time
-        safe_log_info(f"Parallel search completed in {search_time:.3f}s")
-        
-        # 3. Merge và deduplicate results
-        seen_ids = set()
-        merged_results = []
-        
-        for doc in all_results:
-            doc_id = str(doc['_id'])
-            if doc_id not in seen_ids:
-                seen_ids.add(doc_id)
-                # Clean up the document for final result
-                final_doc = {
-                    '_id': doc['_id'],
-                    'content': doc.get('content', ''),
-                    'uploader_username': doc.get('uploader_username', ''),
-                    'score': doc.get('combined_score', 0)
-                }
-                merged_results.append(final_doc)
-            else:
-                # If document already exists, boost its score
-                for existing_doc in merged_results:
-                    if str(existing_doc['_id']) == doc_id:
-                        existing_doc['score'] += doc.get('combined_score', 0) * 0.5
-                        break
-        
-        # Sort by combined score
-        merged_results.sort(key=lambda x: x.get('score', 0), reverse=True)
-        
-        # Return top results
-        final_results = merged_results[:limit]
-        
-        if not final_results:
-            safe_log_info("Atlas Search returned 0 results. Triggering regex fallback search...")
-            return _regex_fallback_search(collection, search_query, uploader_username, limit)
-            
-        safe_log_info(f"Hybrid search final results: {len(final_results)} documents")
-        return final_results
-        
-    except Exception as e:
-        safe_log_error(f"Error in hybrid search: {e}", exc_info=True)
-        safe_log_info("Triggering regex fallback search due to exception...")
-        return _regex_fallback_search(collection, search_query, uploader_username, limit)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(_vector_search, collection_name, vector_index, query_vector, limit, uploader_username),
+            executor.submit(_text_search, collection_name, text_index, search_query, limit, uploader_username),
+        ]
+    errors = [error for future in futures if (error := future.exception())]
+    for error in errors:
+        safe_log_error(f"Search on {collection_name} failed: {error}")
+    # One working index still gives an answer; with none, "no document found" would be a lie.
+    if len(errors) == len(futures):
+        raise errors[0]
+    return reciprocal_rank_fusion([future.result() for future in futures if not future.exception()], limit)
 
-def find_similar_documents_vector_search(
-    query_vector: list[float],
-    limit: int = 10,
-    candidates: int = 10,
-    vector_search_index: str = "vector_search_admin"
+
+def find_similar_documents_hybrid_search(
+    query_vector: list[float], search_query: str, uploader_username: str, limit: int = 10
 ) -> list[dict]:
-    """
-    Vector search for admin documents.
-    """
-    db = get_db()
-    collection = db['admin_documents_chunking']
+    """Hybrid search over the documents of one user."""
+    return _hybrid_search(
+        USER_COLLECTION, "vector_search_on_users", "text_search_on_users",
+        query_vector, search_query, limit, uploader_username,
+    )
 
-    pipeline = [
+
+def find_admin_documents_hybrid_search(
+    query_vector: list[float], search_query: str, limit: int = 10
+) -> list[dict]:
+    """Hybrid search over the shared admin documents."""
+    return _hybrid_search(
+        ADMIN_COLLECTION, "vector_search_admin", "text_search_admin",
+        query_vector, search_query, limit, None,
+    )
+
+
+def _chunk_collection(is_user_document: bool):
+    return get_db()[USER_COLLECTION if is_user_document else ADMIN_COLLECTION]
+
+
+def list_readable_files(username: str) -> list[dict]:
+    """Files the user may read, newest first: their own and the shared admin documents."""
+    shared = set(_chunk_collection(False).distinct("source_file"))
+    shared_ids = [ObjectId(source_file) for source_file in shared if ObjectId.is_valid(source_file)]
+    files = get_db()[FILES_COLLECTION].find(
+        {"$or": [{"uploader_username": username}, {"_id": {"$in": shared_ids}}]},
+        {"title": 1, "original_filename": 1, "uploader_username": 1},
+    ).sort("uploaded_at", -1)
+    return [
         {
-            "$vectorSearch": {
-                "index": vector_search_index,
-                "path": "embedding",
-                "queryVector": query_vector,
-                "limit": limit,
-                "numCandidates": candidates
-            }
-        },
-        {
-            "$project": {
-                '_id': 1,
-                'content': 1,
-                'uploader_username': 1,
-                "score": {"$meta": "vectorSearchScore"}
-            }
+            "source_file": str(file["_id"]),
+            "names": [name for name in (file.get("title"), file.get("original_filename")) if name],
+            "is_own": file.get("uploader_username") == username,
+            "is_user_document": str(file["_id"]) not in shared,
         }
+        for file in files
     ]
 
-    try:
-        results = list(collection.aggregate(pipeline))
-        
-        if not results:
-            safe_log_info("Admin vector search returned 0 results. Triggering fallback list...")
-            fallback_results = list(collection.find({}).limit(limit))
-            return [{
-                '_id': doc['_id'],
-                'content': doc.get('content', ''),
-                'uploader_username': doc.get('uploader_username', ''),
-                'score': 0.5
-            } for doc in fallback_results]
-            
-        safe_log_info(f"Admin vector search returned {len(results)} results")
-        return results
-        
-    except Exception as e:
-        safe_log_error(f"Vector search failed: {e}")
-        
-        # Fallback: Simple content search
-        try:
-            safe_log_info("Attempting fallback search...")
-            fallback_results = list(collection.find({}).limit(limit))
-            
-            safe_log_info(f"Fallback search returned {len(fallback_results)} results")
-            
-            # Format results to match expected structure
-            formatted_results = []
-            for doc in fallback_results:
-                formatted_results.append({
-                    '_id': doc['_id'],
-                    'content': doc.get('content', ''),
-                    'uploader_username': doc.get('uploader_username', ''),
-                    'score': 0.5  # Default score for fallback
-                })
-            
-            return formatted_results
-            
-        except Exception as fallback_error:
-            safe_log_error(f"Fallback search also failed: {fallback_error}")
-            return []
+
+def count_passages(source_file: str, is_user_document: bool) -> int:
+    return _chunk_collection(is_user_document).count_documents({"source_file": source_file})
+
+
+def list_passage_ids(source_files: list[str], is_user_document: bool) -> dict[str, list[ObjectId]]:
+    """Passage ids of each file in reading order."""
+    # shortcut: relies on ids growing in insertion order (one insert per file, see index_document);
+    # store a position on the chunk if files are ever indexed by several processes.
+    rows = _chunk_collection(is_user_document).find(
+        {"source_file": {"$in": source_files}}, {"source_file": 1}
+    ).sort([("source_file", 1), ("_id", 1)])
+    ids: dict[str, list[ObjectId]] = {source_file: [] for source_file in source_files}
+    for row in rows:
+        ids[row["source_file"]].append(row["_id"])
+    return ids
+
+
+def load_passages(passage_ids: list[ObjectId], is_user_document: bool) -> dict[ObjectId, dict]:
+    rows = _chunk_collection(is_user_document).find({"_id": {"$in": passage_ids}}, _RESULT_FIELDS)
+    return {row["_id"]: row for row in rows}

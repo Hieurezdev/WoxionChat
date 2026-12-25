@@ -4,6 +4,9 @@ from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
 import logging
+from urllib.parse import quote
+
+from accounts.utils import get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +19,21 @@ def proxy_to_flask(request, path):
     """
     Proxy requests to the Flask agenticRAG service running on port 5002
     """
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({"error": "Authentication required"}, status=401)
+
+    # The service trusts user_id, so it always comes from the session, never from the browser.
+    path_parts = path.strip('/').split('/')
+    # requests resolves "chat/../memory/x" itself, so dot segments would slip past this check.
+    is_foreign = path_parts[0] in ('memory', 'preferences') and path_parts[1:] != [user.username]
+    if is_foreign or '..' in path_parts or '.' in path_parts:
+        return JsonResponse({"error": "Forbidden"}, status=403)
+    params = {**request.GET.dict(), 'user_id': user.username}
+
     try:
         # Construct the full URL for the Flask service
-        flask_url = f"{FLASK_SERVICE_URL}/{path}"
+        flask_url = f"{FLASK_SERVICE_URL}/{quote(path)}"
         
         # Prepare headers (excluding host-related headers)
         headers = {}
@@ -46,7 +61,12 @@ def proxy_to_flask(request, path):
                 data = request.POST.dict()
             elif request.content_type and 'application/json' in request.content_type:
                 # Handle JSON data
-                data = request.body
+                body = json.loads(request.body)
+                if not isinstance(body, dict):
+                    return JsonResponse({"error": "JSON object expected"}, status=400)
+                if path_parts[0] != 'preferences':
+                    body['user_id'] = user.username
+                data = json.dumps(body)
                 headers['Content-Type'] = 'application/json'
             else:
                 # Handle form data
@@ -59,11 +79,18 @@ def proxy_to_flask(request, path):
             headers=headers,
             data=data,
             files=files,
-            params=request.GET.dict(),
+            params=params,
             timeout=125,  # Changed from 30 to 125 seconds (buffer for 2 minutes)
             stream=True
         )
         
+        if response.headers.get('content-type', '').startswith('application/x-ndjson'):
+            return StreamingHttpResponse(
+                response.iter_content(chunk_size=None),
+                status=response.status_code,
+                content_type='application/x-ndjson',
+            )
+
         # Create Django response
         django_response = HttpResponse(
             content=response.content,
@@ -78,6 +105,9 @@ def proxy_to_flask(request, path):
         
         return django_response
         
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "Invalid JSON"}, status=400)
+
     except requests.exceptions.ConnectionError:
         logger.error(f"Cannot connect to Flask service at {FLASK_SERVICE_URL}")
         return JsonResponse({
