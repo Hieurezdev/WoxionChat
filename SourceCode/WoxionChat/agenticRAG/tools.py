@@ -32,7 +32,7 @@ def _call_llm_proxy(prompt: str, temperature: float = 0.1, thinking: bool = Fals
                 {"role": "user", "content": prompt}
             ],
             "thinking": thinking,
-            # Qwen3 on vLLM/SGLang thinks by default and only obeys this field.
+            # Qwen on vLLM/SGLang thinks by default and only obeys this field.
             "chat_template_kwargs": {"enable_thinking": thinking},
             "temperature": temperature
         }

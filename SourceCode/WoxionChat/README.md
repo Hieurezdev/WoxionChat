@@ -143,7 +143,8 @@ Then access: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
 
 ## 🔎 Document Question Answering
 
-1. **Upload:** OCR → Markdown → chunks that follow headings, tables and pages → BGE-M3 embeddings.
+1. **Upload:** any supported file → Markdown (`OCRfeature/extractors.py`): Office files, HTML, CSV and
+   text are read locally, PDF and images by the vision LLM (PDF over 200 pages by Mistral OCR) → chunks that follow headings, tables and pages → BGE-M3 embeddings.
 2. **Question:** one LLM call turns a follow-up into a standalone question (skipped without history).
 3. **Search:** vector and keyword search on user and admin documents, merged by rank, then reranked
    to the 10 best passages. Weak results trigger one more search with other phrasings.

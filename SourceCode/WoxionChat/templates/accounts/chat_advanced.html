@@ -1,4 +1,5 @@
 {% extends 'accounts/base.html' %}
+{% load ocr_tags %}
 {% load static %}
 
 {% block title %}WoxionChat - Chat Workspace{% endblock %}
@@ -216,7 +217,7 @@
 </div>
 
 <!-- Hidden File Upload Input -->
-<input type="file" id="chatGlobalFileInput" style="display: none;" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg">
+<input type="file" id="chatGlobalFileInput" style="display: none;" accept="{% supported_extensions %}">
 {% endblock %}
 
 {% block extra_js %}

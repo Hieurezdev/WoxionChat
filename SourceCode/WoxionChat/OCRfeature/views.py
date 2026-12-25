@@ -8,6 +8,7 @@ from django.conf import settings
 import json
 import logging
 
+from .extractors import SUPPORTED_EXTENSIONS
 from .models import UploadedFile, OCRResultFactory
 from .services import FileUploadService, OCRProcessingService
 from accounts.models import User 
@@ -44,7 +45,7 @@ def ocr_home(request):
                     'pending_ocr': 0, # Can be removed
                     'processing_ocr': 0 # Can be removed
                 },
-                'supported_formats': ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg', '.txt']
+                'supported_formats': SUPPORTED_EXTENSIONS
             }
             return render(request, 'OCRfeature/home.html', context)
 
@@ -78,7 +79,7 @@ def ocr_home(request):
                 'pending_ocr': pending_ocr, # Can be removed
                 'processing_ocr': processing_ocr # Can be removed
             },
-            'supported_formats': ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg', '.txt']
+            'supported_formats': SUPPORTED_EXTENSIONS
         }
         
         return render(request, 'OCRfeature/home.html', context)
@@ -90,7 +91,7 @@ def ocr_home(request):
             'recent_files': [],
             'recent_ocr_results': [],
             'stats': {'total_files': 0, 'completed_ocr': 0, 'pending_ocr': 0, 'processing_ocr': 0},
-            'supported_formats': ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg', '.txt']
+            'supported_formats': SUPPORTED_EXTENSIONS
         })
 
 def upload_file(request):
@@ -257,15 +258,8 @@ def process_ocr(request, file_id):
         
         # Start OCR processing
         try:
-            mistral_api_key = getattr(settings, 'MISTRAL_API_KEY', None)
-            if mistral_api_key:
-                logger.info(f"Starting Mistral OCR for file: {uploaded_file.title}")
-                ocr_result = OCRProcessingService.Processing_with_mistral(uploaded_file, mistral_api_key)
-                messages.success(request, f'OCR processing completed for "{uploaded_file.title}"!')
-            else:
-                # Create basic OCR task without API
-                ocr_result = OCRProcessingService.create_ocr_task(uploaded_file)
-                messages.info(request, f'OCR task created for "{uploaded_file.title}" (API key not configured)')
+            OCRProcessingService.Processing_with_mistral(uploaded_file, settings.MISTRAL_API_KEY)
+            messages.success(request, f'OCR processing completed for "{uploaded_file.title}"!')
                 
         except Exception as ocr_error:
             logger.error(f"OCR processing error: {ocr_error}")
@@ -443,11 +437,7 @@ def api_process_ocr(request, file_id):
         uploaded_file = UploadedFile.objects.get(id=file_id, uploader_id=str(user.id))
         
         # Start OCR processing
-        mistral_api_key = getattr(settings, 'MISTRAL_API_KEY', None)
-        if mistral_api_key:
-            ocr_result = OCRProcessingService.Processing_with_mistral(uploaded_file, mistral_api_key)
-        else:
-            ocr_result = OCRProcessingService.create_ocr_task(uploaded_file)
+        ocr_result = OCRProcessingService.Processing_with_mistral(uploaded_file, settings.MISTRAL_API_KEY)
         
         return JsonResponse({
             'success': True,

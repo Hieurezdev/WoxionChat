@@ -95,6 +95,8 @@ docx2txt==0.9
     # via woxionchat (pyproject.toml)
 elevenlabs==2.52.0
     # via woxionchat (pyproject.toml)
+et-xmlfile==2.0.0
+    # via openpyxl
 eval-type-backport==0.2.2
     # via mistralai
 faiss-cpu==1.14.3
@@ -234,7 +236,9 @@ langsmith==0.4.1
     #   langchain-community
     #   langchain-core
 lxml==6.0.0
-    # via python-docx
+    # via
+    #   python-docx
+    #   python-pptx
 markdown-it-py==4.2.0
     # via rich
 markupsafe==3.0.2
@@ -279,6 +283,8 @@ oauthlib==3.3.1
     #   social-auth-core
 openai==2.41.1
     # via langchain-openai
+openpyxl==3.1.5
+    # via woxionchat (pyproject.toml)
 orjson==3.10.18
     # via
     #   langgraph-sdk
@@ -293,8 +299,6 @@ packaging==24.2
     #   langsmith
     #   marshmallow
     #   transformers
-pdf2image==1.17.0
-    # via woxionchat (pyproject.toml)
 pdfminer-six==20251230
     # via
     #   woxionchat (pyproject.toml)
@@ -304,8 +308,8 @@ pdfplumber==0.11.9
 pillow==12.2.0
     # via
     #   woxionchat (pyproject.toml)
-    #   pdf2image
     #   pdfplumber
+    #   python-pptx
 propcache==0.3.2
     # via
     #   aiohttp
@@ -365,7 +369,9 @@ pymongo==4.17.0
 pyopenssl==25.1.0
     # via twisted
 pypdfium2==4.30.1
-    # via pdfplumber
+    # via
+    #   woxionchat (pyproject.toml)
+    #   pdfplumber
 python-dateutil==2.9.0.post0
     # via mistralai
 python-docx==1.2.0
@@ -374,6 +380,8 @@ python-dotenv==1.2.2
     # via
     #   woxionchat (pyproject.toml)
     #   pydantic-settings
+python-pptx==1.0.2
+    # via woxionchat (pyproject.toml)
 python3-openid==3.2.0
     # via social-auth-core
 pyyaml==6.0.2
@@ -502,6 +510,7 @@ typing-extensions==4.14.0
     #   pydantic-core
     #   pyopenssl
     #   python-docx
+    #   python-pptx
     #   sentence-transformers
     #   sqlalchemy
     #   starlette
@@ -531,6 +540,8 @@ werkzeug==3.1.3
     # via
     #   flask
     #   flask-cors
+xlsxwriter==3.3.7
+    # via python-pptx
 xxhash==3.5.0
     # via langgraph
 yarl==1.20.1

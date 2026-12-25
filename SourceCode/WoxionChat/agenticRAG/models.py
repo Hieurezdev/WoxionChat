@@ -3,7 +3,7 @@ ModelRegistry — holds all LLM instances used by agenticRAG.
 
 Available models
 ----------------
-* gemini  : LLM Proxy (Qwen/Qwen3.5-35B-A3B-GPTQ-Int4) configured via ChatOpenAI
+* gemini  : LLM Proxy (Qwen/Qwen4-35B-A3B) configured via ChatOpenAI
 * local   : Any self-hosted model exposed through an OpenAI-compatible
             completion endpoint (vLLM, Ollama, LM Studio, etc.)
             Loaded via langchain_openai.ChatOpenAI with a custom base_url.

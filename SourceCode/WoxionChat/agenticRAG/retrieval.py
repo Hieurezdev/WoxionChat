@@ -103,7 +103,7 @@ def _normalize(text: str) -> str:
 
 
 def _is_named(name: str, question: str) -> bool:
-    stem = re.sub(r"\.(?:pdf|docx?|txt|png|jpe?g)$", "", _normalize(name))
+    stem = re.sub(r"\.(?:pdf|docx?|xls[xm]?|pptx?|html?|[ct]sv|txt|md|png|jpe?g|webp|bmp|tiff?)$", "", _normalize(name))
     return len(stem) >= MIN_NAME_CHARS and re.search(rf"(?<!\w){re.escape(stem)}(?!\w)", question) is not None
 
 
@@ -199,5 +199,5 @@ def build_context(requested: list[dict], hits: list[dict]) -> list[dict]:
     for source, ids in groups:
         found = [passages[passage_id] for passage_id in ids if passage_id in passages]
         if found:
-            context.append(_merge_passages(found, origins[source]))
+            context.append({**_merge_passages(found, origins[source]), "is_requested": source in whole})
     return context + unplaced

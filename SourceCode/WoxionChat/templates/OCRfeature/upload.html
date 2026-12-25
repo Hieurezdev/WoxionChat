@@ -1,4 +1,5 @@
 {% extends "accounts/base.html" %}
+{% load ocr_tags %}
 {% load static %}
 
 {% block title %}Upload Document - WoxionChat{% endblock %}
@@ -41,9 +42,9 @@
                     Drag and drop file here, or <span class="highlight-browse">browse from computer</span>
                 </div>
                 <div class="dropzone-subtext" style="margin-top: 6px;">
-                    Supported formats: PDF, DOCX, TXT, PNG, JPG, JPEG (Up to 50MB)
+                    Supported formats: PDF, Word, Excel, PowerPoint, HTML, CSV, text and images (Up to 50MB)
                 </div>
-                <input type="file" name="file" id="actualFileInput" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" style="display: none;" required>
+                <input type="file" name="file" id="actualFileInput" accept="{% supported_extensions %}" style="display: none;" required>
             </div>
 
             <!-- File Selected Preview Card -->

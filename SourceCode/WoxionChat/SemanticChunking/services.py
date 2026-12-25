@@ -240,7 +240,9 @@ def split_markdown(markdown_text: str, max_chars: int = MAX_CHUNK_CHARS) -> list
 
         page_marker = _PAGE_MARKER.match(stripped)
         if page_marker:
+            # A chunk never spans two pages, so that its page can be cited.
             flush_block()
+            flush_chunk()
             page = int(page_marker.group(1))
             continue
         if not stripped or _NOISE.match(stripped):

@@ -1,4 +1,5 @@
 {% extends "accounts/base.html" %}
+{% load ocr_tags %}
 {% load static %}
 
 {% block title %}WoxionChat - Documents{% endblock %}
@@ -28,12 +29,12 @@
             Drag and drop files here, or <span class="highlight-browse">browse</span>
         </div>
         <div class="dropzone-subtext">
-            PDF, DOCX, TXT, PNG and JPG • Scanned files are read with OCR automatically
+            PDF, Word, Excel, PowerPoint, HTML, CSV, text and images • Scanned files are read with OCR automatically
         </div>
 
         <form id="docsUploadForm" action="{% url 'OCRfeature:upload_file' %}" method="post" enctype="multipart/form-data" style="display: none;">
             {% csrf_token %}
-            <input type="file" id="docsFileInput" name="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg">
+            <input type="file" id="docsFileInput" name="file" accept="{% supported_extensions %}">
         </form>
     </div>
 

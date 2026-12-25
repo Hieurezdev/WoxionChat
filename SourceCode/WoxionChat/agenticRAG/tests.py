@@ -81,6 +81,7 @@ class ContextTests(SimpleTestCase):
         requested = [{"source_file": "a", "is_user_document": True}]
         context = retrieval.build_context(requested, [self.hit("b", 0), self.hit("a", 1)])
         self.assertEqual([doc["source_file"] for doc in context], ["a", "a", "b"])
+        self.assertEqual([doc["is_requested"] for doc in context], [True, True, False])
 
     def test_passage_that_can_not_be_located_is_kept(self):
         reindexed = {**self.hit("a", 0), "_id": str(ObjectId())}
@@ -204,6 +205,17 @@ class ChatTests(SimpleTestCase):
         self.assertEqual([m.content for m in history], ["câu cũ", "trả lời cũ"])
         self.assertIn("[1] (Hợp đồng | tài liệu hệ thống | trang 3)", question.content)
         self.assertTrue(question.content.endswith("Câu hỏi: phí?"))
+
+    def test_prompt_points_to_the_requested_document(self):
+        llm = MagicMock()
+        llm.invoke.return_value = AIMessage(content="ok")
+        documents = [{**passage("a"), "is_requested": True}, passage("b")]
+        with patch.object(agent, "retrieve", return_value=documents):
+            self.client_for(llm).post("/chat", json={"message": "tóm tắt tài liệu này", "user_id": "an"})
+        prompt = llm.invoke.call_args.args[0][-1].content
+        self.assertIn("[1] (Hợp đồng | tài liệu hệ thống | TÀI LIỆU ĐANG ĐƯỢC HỎI | trang 3)", prompt)
+        self.assertIn("[2] (Hợp đồng | tài liệu hệ thống | trang 3)", prompt)
+        self.assertIn(agent.REQUESTED_DOCUMENT_RULE, prompt)
 
     def test_only_cited_sources_are_returned(self):
         client = self.client_for(GenericFakeChatModel(messages=iter([AIMessage(content="Có [7] và [2], xem [99]")])))

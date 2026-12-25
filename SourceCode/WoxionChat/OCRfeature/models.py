@@ -7,17 +7,18 @@ import datetime
 import os
 import logging 
 
+from .extractors import SUPPORTED_EXTENSIONS
+
 logger = logging.getLogger(__name__)
 
 def validate_file_extension(value):
-    allowed_extensions = ['.pdf', '.docx', '.png', '.jpg', '.jpeg', '.txt']
     if hasattr(value, 'filename'):
         filename = value.filename
     ext = os.path.splitext(filename)[1].lower()
-    if ext not in allowed_extensions:
+    if ext not in SUPPORTED_EXTENSIONS:
         raise ValidationError(
             f'File extension "{ext}" is not allowed. '
-            f'Allowed file extensions: {", ".join(allowed_extensions)}'
+            f'Allowed file extensions: {", ".join(SUPPORTED_EXTENSIONS)}'
         )
 
 def user_upload_path(instance, filename):
