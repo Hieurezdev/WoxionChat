@@ -1,5 +1,6 @@
 import logging
 import operator
+import re
 from typing import Annotated, Optional, Sequence, TypedDict, Union
 
 from langchain_core.language_models import BaseChatModel
@@ -58,6 +59,7 @@ class AgentState(TypedDict):
     short_term_memory: Optional[Sequence[BaseMessage]]
     user_preferences: Optional[dict]
     conversation_summaries: Optional[list]
+    conversation_id: Optional[str]
 
     # Query planning and retrieval
     needs_retrieval: Optional[bool]
@@ -74,6 +76,14 @@ def recent_history(state: AgentState) -> list[BaseMessage]:
         if msg.content and not getattr(msg, "tool_calls", None)
     ]
     return history[-HISTORY_MESSAGES:]
+
+
+def current_summary(state: AgentState) -> str:
+    """Rolling summary of the running conversation; empty while it is short."""
+    return next((
+        item["summary"] for item in state.get("conversation_summaries") or []
+        if item.get("conversation_id") == state.get("conversation_id")
+    ), "")
 
 
 def format_documents(documents: Sequence[dict]) -> str:
@@ -104,9 +114,14 @@ def build_answer_messages(state: AgentState, playbook_guidelines: str) -> list[B
     )
     if state.get("user_preferences"):
         system_prompt += f"\n\nUser preferences: {state['user_preferences']}"
-    if state.get("conversation_summaries"):
-        summaries = "; ".join(s.get("summary", "") for s in state["conversation_summaries"][-3:])
-        system_prompt += f"\n\nPrevious conversations: {summaries}"
+    earlier = [
+        item["summary"] for item in state.get("conversation_summaries") or []
+        if item.get("conversation_id") != state.get("conversation_id")
+    ]
+    if earlier:
+        system_prompt += "\n\n=== PREVIOUS CONVERSATIONS ===\n" + "\n\n".join(earlier[-3:])
+    if summary := current_summary(state):
+        system_prompt += f"\n\n=== EARLIER IN THIS CONVERSATION ===\n{summary}"
     if playbook_guidelines:
         system_prompt += f"\n\n=== ACE PLAYBOOK GUIDELINES ===\n{playbook_guidelines}"
 
@@ -127,20 +142,29 @@ def build_answer_messages(state: AgentState, playbook_guidelines: str) -> list[B
 
 
 def summarize_history(memory_manager: MemoryManager, user_id: str) -> None:
-    """Store a summary of the recent conversation. Slow: run it after the answer was sent."""
+    """Update the rolling summary of the conversation. Slow: run it after the answer was sent."""
+    # Read first: the user may start a new chat while the LLM writes.
+    conversation_id = memory_manager.get_conversation_id(user_id)
+    # Without [n]: the numbers mean other sources in the next answer.
     contents = [
-        msg.content.strip()[:1000]
+        f"{'Người dùng' if isinstance(msg, HumanMessage) else 'Trợ lý'}: "
+        f"{re.sub(r'\s*\[\d+\]', '', msg.content.strip())[:1000]}"
         for msg in memory_manager.load_short_term_memory(user_id)[-2 * get_settings().SUMMARY_EVERY_TURNS:]
-        if len(msg.content.strip()) > 15
+        if msg.content.strip()
     ]
     if len(contents) < 3:
         return
+    previous = next((
+        item["summary"] for item in memory_manager.get_conversation_summaries(user_id)
+        if item.get("conversation_id") == conversation_id
+    ), "")
     summary = summarize_conversation.invoke({
         "messages": contents,
+        "previous_summary": previous,
         "user_preferences": memory_manager.get_user_preferences(user_id),
     }).strip()
     if len(summary) > 10:
-        memory_manager.save_conversation_summary(user_id, summary)
+        memory_manager.save_conversation_summary(user_id, summary, conversation_id)
 
 
 def create_agent_graph(models: Union[ModelRegistry, BaseChatModel]):
@@ -175,7 +199,8 @@ def create_agent_graph(models: Union[ModelRegistry, BaseChatModel]):
                 "memory_manager": memory_manager,
                 "short_term_memory": memory_manager.load_short_term_memory(state['user_id']),
                 "user_preferences": memory_manager.get_user_preferences(state['user_id']),
-                "conversation_summaries": memory_manager.get_conversation_summaries(state['user_id'], limit=10)
+                "conversation_summaries": memory_manager.get_conversation_summaries(state['user_id'], limit=10),
+                "conversation_id": memory_manager.get_conversation_id(state['user_id']),
             }
         except Exception as e:
             logger.error(f"Failed to initialize memory manager: {e}")
@@ -183,12 +208,13 @@ def create_agent_graph(models: Union[ModelRegistry, BaseChatModel]):
                 "memory_manager": None,
                 "short_term_memory": [],
                 "user_preferences": {},
-                "conversation_summaries": []
+                "conversation_summaries": [],
+                "conversation_id": None,
             }
 
     def plan_query_node(state: AgentState):
         """Classify the question and make it standalone."""
-        plan = plan_query(state["input"], recent_history(state))
+        plan = plan_query(state["input"], recent_history(state), current_summary(state))
         logger.info(f"Query plan: needs_retrieval={plan['needs_retrieval']}, query_type={plan['query_type']}")
         return plan
 

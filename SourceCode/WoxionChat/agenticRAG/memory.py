@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+import uuid
 from typing import List, Dict, Optional, Any
 from datetime import datetime, timedelta
 import redis
@@ -67,6 +68,8 @@ class MemoryManager:
                 get_settings().SHORT_TERM_MEMORY_TTL,
                 json.dumps(messages_data)
             )
+            # The conversation lasts as long as its messages.
+            self.redis_client.expire(f"conversation:{user_id}", get_settings().SHORT_TERM_MEMORY_TTL)
             
             logger.info(f"Saved {len(messages_data)} messages to short-term memory for user {user_id}")
             return True
@@ -107,14 +110,19 @@ class MemoryManager:
     def clear_short_term_memory(self, user_id: str) -> bool:
         """Clear short-term memory for a user."""
         try:
-            key = f"short_term:{user_id}"
-            self.redis_client.delete(key)
+            self.redis_client.delete(f"short_term:{user_id}", f"conversation:{user_id}")
             logger.info(f"Cleared short-term memory for user {user_id}")
             return True
         except Exception as e:
             logger.error(f"Error clearing short-term memory for user {user_id}: {e}")
             return False
     
+    def get_conversation_id(self, user_id: str) -> str:
+        """Id of the running conversation. A new one starts when the short-term memory is cleared or expires."""
+        key = f"conversation:{user_id}"
+        self.redis_client.set(key, uuid.uuid4().hex, nx=True, ex=get_settings().SHORT_TERM_MEMORY_TTL)
+        return self.redis_client.get(key)
+
     def get_short_term_memory_ttl(self, user_id: str) -> int:
         """Get remaining TTL of short-term memory in seconds."""
         try:
@@ -321,7 +329,7 @@ class MemoryManager:
     
     # Conversation Summary Methods
     def save_conversation_summary(self, user_id: str, summary: str, conversation_id: str = None) -> bool:
-        """Save conversation summary to long-term memory."""
+        """Save the summary of a conversation, replacing the earlier summary of the same conversation."""
         summary_data = {
             'summary': summary,
             'conversation_id': conversation_id or f"conv_{int(time.time())}",
@@ -330,6 +338,9 @@ class MemoryManager:
         
         # Get existing summaries
         existing_summaries = self.load_long_term_memory(user_id, 'conversation_summaries') or []
+        existing_summaries = [
+            item for item in existing_summaries if item.get('conversation_id') != summary_data['conversation_id']
+        ]
         existing_summaries.append(summary_data)
         
         # Keep only recent summaries (max 50)

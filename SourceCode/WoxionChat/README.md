@@ -152,7 +152,9 @@ Then access: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
    sent whole when the question names it, or says "this document" (the latest upload).
    The limits are constants in `agenticRAG/retrieval.py`; lower them for an LLM with a small context.
    Questions about figures in an Excel or CSV file are computed by `agenticRAG/tables.py`: the LLM only
-   picks the column, filters and operation. Questions about "my documents" get the real file list.
+   picks the column, filters and operation, in up to 4 steps that can build on each other. Questions about "my documents" get the real file list.
+   After every 8 turns the conversation summary is updated from the previous one, so facts older than
+   the last 10 turns stay known. It ends with the conversation ("New chat", or 1 hour without a message).
 4. **Answer:** streamed by `POST /chat/chat/stream`, with `[n]` citations and the cited passages as `sources`.
 
 Rebuild the chunks of all stored documents after a chunking change:

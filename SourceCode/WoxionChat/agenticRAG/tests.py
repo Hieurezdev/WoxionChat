@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from . import agent, db, retrieval, routes, tables, tools, views
+from . import agent, db, memory, retrieval, routes, tables, tools, views
 
 
 def passage(doc_id: str, score: float = 0.9) -> dict:
@@ -130,15 +130,15 @@ class PlanQueryTests(SimpleTestCase):
 
     def test_no_llm_call_for_greetings_and_first_questions(self):
         with patch.object(tools, "_call_llm_proxy") as llm:
-            self.assertFalse(tools.plan_query("Xin chào!", self.history)["needs_retrieval"])
-            self.assertEqual(tools.plan_query("Phí là gì?", [])["search_query"], "Phí là gì?")
+            self.assertFalse(tools.plan_query("Xin chào!", self.history, "")["needs_retrieval"])
+            self.assertEqual(tools.plan_query("Phí là gì?", [], "")["search_query"], "Phí là gì?")
         llm.assert_not_called()
 
     def test_follow_up_is_rewritten_and_bad_output_keeps_the_question(self):
         good = '```json\n{"query_type": "knowledge_query", "search_query": "Phí của hợp đồng B?"}\n```'
         for answer, expected in ((good, "Phí của hợp đồng B?"), ("not json", "còn B?"), ("[]", "còn B?")):
             with patch.object(tools, "_call_llm_proxy", return_value=answer):
-                plan = tools.plan_query("còn B?", self.history)
+                plan = tools.plan_query("còn B?", self.history, "")
             self.assertEqual((plan["needs_retrieval"], plan["search_query"]), (True, expected))
 
 
@@ -359,18 +359,110 @@ class ToolTests(SimpleTestCase):
         for question in ("Tóm tắt tài liệu này", "Phí trong hợp đồng là bao nhiêu?"):
             self.assertEqual(tools.list_documents(question, files), [], question)
 
-    def test_calculation_uses_offered_tables_only(self):
-        def call(table: str) -> dict:
-            arguments = json.dumps({"table": table, "operation": "sum", "column": "Giá", "filters": []})
-            return {"function": {"name": "query_table", "arguments": arguments}}
-
+    def calculate(self, *answers) -> tuple[list[dict], MagicMock]:
+        """Ask for a calculation on a small table, with the given LLM answers in turn."""
         tools._load_file_tables.cache_clear()
         self.addCleanup(tools._load_file_tables.cache_clear)
-        with patch.object(tools, "read_file", return_value=b"T\xc3\xaan,Gi\xc3\xa1\nA,10\nB,20\n"), \
-                patch.object(tools, "_request_llm_proxy", return_value={"tool_calls": [call("T1"), call("T9")]}):
-            results = tools.calculate_on_tables("Tổng giá?", [self.file("gia.csv")])
+        with patch.object(tools, "read_file", return_value="Tên,Giá\nA,10\nB,20\n".encode()), \
+                patch.object(tools, "_request_llm_proxy", side_effect=answers) as llm:
+            return tools.calculate_on_tables("Tổng giá?", [self.file("gia.csv")]), llm
+
+    def call(self, **query) -> dict:
+        arguments = json.dumps({"table": "T1", "operation": "sum", "column": "Giá", **query})
+        return {"tool_calls": [{"id": "1", "function": {"name": "query_table", "arguments": arguments}}]}
+
+    def test_the_llm_sees_its_mistake_and_only_the_corrected_result_is_a_source(self):
+        results, llm = self.calculate(self.call(table="T9"), self.call(column="Gia"), self.call(), {"content": "XONG"})
         self.assertEqual([(r["title"], r["is_exact"]) for r in results], [("gia.csv", True)])
         self.assertIn("Tổng Giá: 30", results[0]["content"])
+        told = [m["content"] for m in llm.call_args.args[0] if m["role"] == "tool"]
+        self.assertIn("T1", told[0])
+        self.assertIn("Tên, Giá", told[1])
+        self.assertIn("Tổng Giá: 30", told[2])
+
+    def test_rounds_are_limited_and_results_survive_a_failed_round(self):
+        results, llm = self.calculate(*[self.call()] * 10)
+        self.assertEqual((len(results), llm.call_count), (1, tools.MAX_TABLE_ROUNDS))
+        results, _ = self.calculate(self.call(), tools.requests.ConnectionError())
+        self.assertEqual(len(results), 1)
+        results, _ = self.calculate(*[self.call(column="Sai")] * 10)
+        self.assertIn("Không tính được", results[0]["content"])
+
+    def test_no_llm_call_without_tables(self):
         with patch.object(tools, "_request_llm_proxy") as llm:
             self.assertEqual(tools.calculate_on_tables("Tổng giá?", []), [])
         llm.assert_not_called()
+
+
+class FakeRedis:
+    """The few commands MemoryManager needs, without expiry."""
+
+    def __init__(self):
+        self.data: dict[str, str] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    def set(self, key: str, value: str, nx: bool, ex: int) -> None:
+        if not (nx and key in self.data):
+            self.data[key] = value
+
+    def setex(self, key: str, ttl: int, value: str) -> None:
+        self.data[key] = value
+
+    def expire(self, key: str, ttl: int) -> None:
+        pass
+
+    def delete(self, *keys: str) -> None:
+        for key in keys:
+            self.data.pop(key, None)
+
+
+class RollingSummaryTests(SimpleTestCase):
+    def setUp(self):
+        self.memory = memory.MemoryManager(FakeRedis())
+
+    def summarize(self, answer: str, during=lambda: None) -> str:
+        """Summarize a conversation; return the prompt the LLM received."""
+        self.memory.save_short_term_memory("an", [HumanMessage(content="hỏi"), AIMessage(content="đáp 5% [1][2].")] * 2)
+
+        def reply(prompt: str, **_) -> str:
+            during()
+            return answer
+
+        with patch.object(tools, "_call_llm_proxy", side_effect=reply) as llm:
+            agent.summarize_history(self.memory, "an")
+        return llm.call_args.args[0]
+
+    def summaries(self) -> list[str]:
+        return [item["summary"] for item in self.memory.get_conversation_summaries("an")]
+
+    def test_one_summary_per_conversation_is_updated(self):
+        first_prompt = self.summarize("bản tóm tắt 1")
+        self.assertNotIn("PHẦN TRƯỚC", first_prompt)
+        self.assertIn("Trợ lý: đáp 5%.\n", first_prompt)
+        self.assertIn("bản tóm tắt 1", self.summarize("bản tóm tắt 2"))
+        self.assertEqual(self.summaries(), ["bản tóm tắt 2"])
+
+        self.memory.clear_short_term_memory("an")
+        self.assertNotIn("bản tóm tắt 2", self.summarize("bản tóm tắt 3"))
+        self.assertEqual(self.summaries(), ["bản tóm tắt 2", "bản tóm tắt 3"])
+
+    def test_new_chat_during_the_summary_does_not_inherit_it(self):
+        self.summarize("cuộc trò chuyện cũ", during=lambda: self.memory.clear_short_term_memory("an"))
+        state = {"conversation_summaries": self.memory.get_conversation_summaries("an"),
+                 "conversation_id": self.memory.get_conversation_id("an")}
+        self.assertEqual(agent.current_summary(state), "")
+
+    def test_prompt_separates_this_conversation_from_earlier_ones(self):
+        state = {"input": "phí?", "user_id": "an", "conversation_id": "now", "conversation_summaries": [
+            {"conversation_id": "old", "summary": "chuyện cũ"}, {"conversation_id": "now", "summary": "chuyện này"}]}
+        system = agent.build_answer_messages(state, "")[0].content
+        self.assertIn("=== PREVIOUS CONVERSATIONS ===\nchuyện cũ", system)
+        self.assertIn("=== EARLIER IN THIS CONVERSATION ===\nchuyện này", system)
+
+    def test_long_summary_is_shortened(self):
+        long = "từ " * (tools.MAX_SUMMARY_WORDS + 1)
+        with patch.object(tools, "_call_llm_proxy", side_effect=[long, "ngắn"]) as llm:
+            self.assertEqual(tools.summarize_conversation.invoke({"messages": ["a"]}), "ngắn")
+        self.assertEqual(llm.call_count, 2)

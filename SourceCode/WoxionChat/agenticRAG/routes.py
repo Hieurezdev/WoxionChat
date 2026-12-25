@@ -92,6 +92,7 @@ def _initial_state(query: str, user_id: str) -> AgentState:
         "short_term_memory": None,
         "user_preferences": None,
         "conversation_summaries": None,
+        "conversation_id": None,
         "needs_retrieval": None,
         "query_type": None,
         "search_query": None,

@@ -67,7 +67,7 @@ class Table:
         for column in self.columns:
             if _normalize(column.name) == _normalize(name):
                 return column
-        raise TableQueryError(f"Bảng không có cột '{name}'.")
+        raise TableQueryError(f"Bảng không có cột '{name}'. Các cột: {', '.join(c.name for c in self.columns)}.")
 
 
 def _normalize(text: str) -> str:
@@ -286,6 +286,6 @@ def run_query(table: Table, query: TableQuery) -> str:
     lines.append(f"{label}: {format_number(result, is_percent)}")
     if query.operation in ("max", "min"):
         found = [i for i in rows if column.numbers[i] == result]
-        lines.append(f"Có {len(found)} dòng đạt giá trị này:")
+        lines.append(f"Đây là giá trị của một dòng, không phải tổng của một nhóm. Có {len(found)} dòng đạt giá trị này:")
         lines += ["- " + "; ".join(f"{c.name}: {c.texts[i]}" for c in table.columns if c.texts[i]) for i in found[:MAX_ROWS_SHOWN]]
     return "\n".join(lines)
