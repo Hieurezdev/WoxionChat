@@ -14,7 +14,6 @@ from .db import (
     find_similar_documents_hybrid_search,
     get_embedding,
     list_passage_ids,
-    list_readable_files,
     load_passages,
     reciprocal_rank_fusion,
 )
@@ -107,14 +106,17 @@ def _is_named(name: str, question: str) -> bool:
     return len(stem) >= MIN_NAME_CHARS and re.search(rf"(?<!\w){re.escape(stem)}(?!\w)", question) is not None
 
 
-def find_requested_documents(query: str, user_id: str) -> list[dict]:
-    """Short documents the question is about: named in it, or "this document" for the latest upload."""
+def find_mentioned_files(query: str, files: list[dict]) -> list[dict]:
+    """Files the question is about: named in it, or "this document" for the latest upload."""
     question = _normalize(query)
-    files = list_readable_files(user_id)
     requested = [file for file in files if any(_is_named(name, question) for name in file["names"])]
     if not requested and _LATEST_FILE.search(question):
         requested = [file for file in files if file["is_own"]][:1]
+    return requested
 
+
+def select_whole_documents(requested: list[dict]) -> list[dict]:
+    """The files short enough to be sent whole."""
     selected: list[dict] = []
     remaining = WHOLE_DOCUMENT_PASSAGES
     for file in requested:

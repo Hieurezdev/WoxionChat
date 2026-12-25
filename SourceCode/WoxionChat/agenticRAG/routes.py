@@ -96,6 +96,7 @@ def _initial_state(query: str, user_id: str) -> AgentState:
         "query_type": None,
         "search_query": None,
         "documents": None,
+        "has_tables": None,
     }
 
 

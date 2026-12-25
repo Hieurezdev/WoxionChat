@@ -1,5 +1,6 @@
 import os
 import logging
+import gridfs
 import pymongo
 from bson import ObjectId
 from google import genai
@@ -303,17 +304,27 @@ def list_readable_files(username: str) -> list[dict]:
     shared_ids = [ObjectId(source_file) for source_file in shared if ObjectId.is_valid(source_file)]
     files = get_db()[FILES_COLLECTION].find(
         {"$or": [{"uploader_username": username}, {"_id": {"$in": shared_ids}}]},
-        {"title": 1, "original_filename": 1, "uploader_username": 1},
+        {"title": 1, "original_filename": 1, "uploader_username": 1, "uploaded_at": 1},
     ).sort("uploaded_at", -1)
     return [
         {
             "source_file": str(file["_id"]),
             "names": [name for name in (file.get("title"), file.get("original_filename")) if name],
+            "filename": file.get("original_filename") or "",
+            "uploaded_at": file.get("uploaded_at"),
             "is_own": file.get("uploader_username") == username,
             "is_user_document": str(file["_id"]) not in shared,
         }
         for file in files
     ]
+
+
+def read_file(source_file: str) -> bytes:
+    """Content of an uploaded file. The caller checks that the user may read it."""
+    file = get_db()[FILES_COLLECTION].find_one({"_id": ObjectId(source_file)}, {"file": 1})
+    if file is None:
+        raise FileNotFoundError(f"Uploaded file {source_file} no longer exists")
+    return gridfs.GridFS(get_db()).get(file["file"]).read()
 
 
 def count_passages(source_file: str, is_user_document: bool) -> int:

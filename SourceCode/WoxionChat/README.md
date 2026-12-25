@@ -151,6 +151,8 @@ Then access: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
    Each passage is sent with the ones before and after it. A document of up to about 20 pages is
    sent whole when the question names it, or says "this document" (the latest upload).
    The limits are constants in `agenticRAG/retrieval.py`; lower them for an LLM with a small context.
+   Questions about figures in an Excel or CSV file are computed by `agenticRAG/tables.py`: the LLM only
+   picks the column, filters and operation. Questions about "my documents" get the real file list.
 4. **Answer:** streamed by `POST /chat/chat/stream`, with `[n]` citations and the cited passages as `sources`.
 
 Rebuild the chunks of all stored documents after a chunking change:

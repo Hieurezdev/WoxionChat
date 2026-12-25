@@ -1,8 +1,11 @@
 import json
 import unicodedata
+from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import openpyxl
 from bson import ObjectId
 from django.test import RequestFactory, SimpleTestCase
 from fastapi import FastAPI
@@ -10,7 +13,7 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from . import agent, db, retrieval, routes, tools, views
+from . import agent, db, retrieval, routes, tables, tools, views
 
 
 def passage(doc_id: str, score: float = 0.9) -> dict:
@@ -96,9 +99,9 @@ class RequestedDocumentTests(SimpleTestCase):
             {"source_file": "old", "names": [unicodedata.normalize("NFD", "Hợp_đồng A.pdf")], "is_own": True,
              "is_user_document": True},
         ]
-        with patch.object(retrieval, "list_readable_files", return_value=files), \
-                patch.object(retrieval, "count_passages", side_effect=lambda source, _: (sizes or {}).get(source, 10)):
-            return [file["source_file"] for file in retrieval.find_requested_documents(query, "an")]
+        with patch.object(retrieval, "count_passages", side_effect=lambda source, _: (sizes or {}).get(source, 10)):
+            mentioned = retrieval.find_mentioned_files(query, files)
+            return [file["source_file"] for file in retrieval.select_whole_documents(mentioned)]
 
     def test_named_and_latest_documents(self):
         self.assertEqual(self.requested("So sánh hợp đồng A với Quy chế 2024"), ["shared", "old"])
@@ -157,7 +160,7 @@ class ChatTests(SimpleTestCase):
             patch.object(agent, "plan_query", return_value={
                 "needs_retrieval": True, "query_type": "knowledge_query", "search_query": "đầy đủ"}),
             patch.dict("sys.modules", {"agenticRAG.ace_integration": self.ace}),
-            patch.object(agent, "find_requested_documents", return_value=[]),
+            patch.object(agent, "list_readable_files", return_value=[]),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -217,6 +220,26 @@ class ChatTests(SimpleTestCase):
         self.assertIn("[2] (Hợp đồng | tài liệu hệ thống | trang 3)", prompt)
         self.assertIn(agent.REQUESTED_DOCUMENT_RULE, prompt)
 
+    def test_calculated_result_is_the_first_source_and_other_users_tables_are_ignored(self):
+        def table_file(source: str) -> dict:
+            return {"source_file": source, "names": [f"{source}.xlsx"], "filename": f"{source}.xlsx",
+                    "is_own": True, "is_user_document": True, "uploaded_at": None}
+
+        llm = MagicMock()
+        llm.invoke.return_value = AIMessage(content="ok [1]")
+        hits = [{**passage("a"), "source_file": "mine"}, {**passage("b"), "source_file": "stranger"}]
+        exact = {"title": "mine.xlsx", "content": "Tổng: 30", "is_user_document": True, "is_exact": True}
+        with patch.object(agent, "list_readable_files", return_value=[table_file("mine")]), \
+                patch.object(agent, "retrieve", return_value=hits), \
+                patch.object(agent, "build_context", return_value=[passage("a")]), \
+                patch.object(agent, "calculate_on_tables", return_value=[exact]) as calculate:
+            body = self.client_for(llm).post("/chat", json={"message": "tổng?", "user_id": "an"}).json()
+        self.assertEqual([file["source_file"] for file in calculate.call_args.args[1]], ["mine"])
+        prompt = llm.invoke.call_args.args[0][-1].content
+        self.assertIn("[1] (mine.xlsx | tài liệu người dùng | KẾT QUẢ CHÍNH XÁC)\nTổng: 30", prompt)
+        self.assertIn(agent.TABLE_RULE, prompt)
+        self.assertEqual(body["sources"][0]["content"], "Tổng: 30")
+
     def test_only_cited_sources_are_returned(self):
         client = self.client_for(GenericFakeChatModel(messages=iter([AIMessage(content="Có [7] và [2], xem [99]")])))
         with patch.object(agent, "retrieve", return_value=[passage(str(i)) for i in range(1, 9)]):
@@ -261,3 +284,93 @@ class ProxyTests(SimpleTestCase):
             response, send = self.call("GET", path, SimpleNamespace(username="an"))
             self.assertEqual(response.status_code, 403, path)
             send.assert_not_called()
+
+
+class TableQueryTests(SimpleTestCase):
+    def table(self, text: str) -> tables.Table:
+        return tables.load_tables("a.csv", text.encode())[0]
+
+    def run_on(self, table: tables.Table, **query) -> str:
+        return tables.run_query(table, tables.TableQuery.model_validate({"table": "T1", **query}))
+
+    def test_filters_groups_and_skips_total_rows(self):
+        table = self.table(
+            "Khu vực;Cửa hàng;Tháng;Doanh thu\nHà Nội;Cầu Giấy;8;1.250.000\nHà Nội;Đống Đa;9;750.000\n"
+            "Huế;Tổng đài Huế;9;3.000.000\nHuế;Phú Hội;9;\nTổng cộng;;;5.000.000\n"
+        )
+        hanoi = {"column": "khu vực", "operator": "=", "value": "hà nội"}
+        total = self.run_on(table, operation="sum", column="Doanh thu", filters=[hanoi])
+        self.assertIn("Tổng Doanh thu: 2.000.000", total)
+        self.assertIn("2 trên 4", total)
+        self.assertIn("Đã bỏ 1 dòng tổng", total)
+        september = {"column": "Tháng", "operator": ">=", "value": "9"}
+        self.assertIn(": 750.000", self.run_on(table, operation="sum", column="Doanh thu", filters=[hanoi, september]))
+
+        grouped = self.run_on(table, operation="sum", column="Doanh thu", group_by="Khu vực")
+        self.assertLess(grouped.index("Huế: 3.000.000"), grouped.index("Hà Nội: 2.000.000"))
+        self.assertIn("Bỏ qua 1 ô trống", grouped)
+        self.assertIn("Cửa hàng: Tổng đài Huế", self.run_on(table, operation="max", column="Doanh thu"))
+        self.assertIn("khác nhau Khu vực: 2", self.run_on(table, operation="count_distinct", column="Khu vực"))
+
+    def test_impossible_queries_are_refused_or_say_so(self):
+        table = self.table("Tên,Giá\nA,10\nB,20\n")
+        for query in ({"operation": "sum", "column": "Tên"}, {"operation": "sum", "column": "Không có"}):
+            self.assertRaises(tables.TableQueryError, self.run_on, table, **query)
+        nothing = [{"column": "Tên", "operator": "=", "value": "C"}]
+        self.assertIn("Không có dòng nào", self.run_on(table, operation="sum", column="Giá", filters=nothing))
+
+    def test_numbers_written_as_text(self):
+        for texts, expected in (
+            (["1.250", "12.500.000 đ"], [1250, 12500000]), (["1.250,5", "3"], [1250.5, 3]),
+            (["1,250.5", "2,000"], [1250.5, 2000]), (["1.250", "2.5"], [1.25, 2.5]), (["0.125"], [0.125]),
+            (["12,5%", "N/A", "30/09/2026", "30.09.2026", ""], [0.125, None, None, None, None]),
+        ):
+            self.assertEqual(tables._parse_numbers(texts), expected, texts)
+
+    def test_excel_values_percents_dates_and_merged_labels(self):
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        for row in (["BÁO CÁO"], ["Khu vực", "Tăng", "Ngày"], ["Hà Nội", 0.1, datetime(2026, 8, 31)],
+                    [None, 0.15, datetime(2026, 9, 1)], ["Huế", 0, datetime(2026, 9, 30)]):
+            sheet.append(row)
+        sheet.merge_cells("A3:A4")
+        for row in (3, 4, 5):
+            sheet.cell(row, 2).number_format = "0%"
+        buffer = BytesIO()
+        workbook.save(buffer)
+        table, = tables.load_tables("a.xlsx", buffer.getvalue())
+
+        hanoi = [{"column": "Khu vực", "operator": "=", "value": "Hà Nội"}]
+        self.assertIn("Trung bình Tăng: 12,5%", self.run_on(table, operation="avg", column="Tăng", filters=hanoi))
+        september = [{"column": "Ngày", "operator": ">=", "value": "2026-09"}]
+        self.assertIn("Số dòng: 2", self.run_on(table, operation="count", column="Ngày", filters=september))
+
+
+class ToolTests(SimpleTestCase):
+    def file(self, name: str, own: bool = True) -> dict:
+        return {"source_file": name, "names": [name], "filename": name, "is_own": own, "is_user_document": own,
+                "uploaded_at": datetime(2026, 9, 30)}
+
+    def test_list_documents_only_when_asked(self):
+        files = [self.file("Hợp đồng.pdf"), self.file("Nội quy.docx", own=False)]
+        for question in ("Tôi đã tải lên những tài liệu nào?", "Liệt kê các file của tôi", "How many documents do I have?"):
+            self.assertIn("Hợp đồng.pdf | của người dùng | tải lên 30/09/2026",
+                          tools.list_documents(question, files)[0]["content"], question)
+        for question in ("Tóm tắt tài liệu này", "Phí trong hợp đồng là bao nhiêu?"):
+            self.assertEqual(tools.list_documents(question, files), [], question)
+
+    def test_calculation_uses_offered_tables_only(self):
+        def call(table: str) -> dict:
+            arguments = json.dumps({"table": table, "operation": "sum", "column": "Giá", "filters": []})
+            return {"function": {"name": "query_table", "arguments": arguments}}
+
+        tools._load_file_tables.cache_clear()
+        self.addCleanup(tools._load_file_tables.cache_clear)
+        with patch.object(tools, "read_file", return_value=b"T\xc3\xaan,Gi\xc3\xa1\nA,10\nB,20\n"), \
+                patch.object(tools, "_request_llm_proxy", return_value={"tool_calls": [call("T1"), call("T9")]}):
+            results = tools.calculate_on_tables("Tổng giá?", [self.file("gia.csv")])
+        self.assertEqual([(r["title"], r["is_exact"]) for r in results], [("gia.csv", True)])
+        self.assertIn("Tổng Giá: 30", results[0]["content"])
+        with patch.object(tools, "_request_llm_proxy") as llm:
+            self.assertEqual(tools.calculate_on_tables("Tổng giá?", []), [])
+        llm.assert_not_called()

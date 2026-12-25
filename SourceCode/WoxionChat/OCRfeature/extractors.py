@@ -13,6 +13,7 @@ import docx
 import openpyxl
 from bs4 import BeautifulSoup
 from docx.table import Table
+from openpyxl.worksheet.worksheet import Worksheet
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
@@ -33,7 +34,7 @@ def _markdown_table(rows: Iterable[Iterable[str]]) -> str:
     return "\n".join([lines[0], "|" + " --- |" * len(used), *lines[1:]])
 
 
-def _open_office_file(content: bytes) -> BytesIO:
+def open_office_file(content: bytes) -> BytesIO:
     try:
         with zipfile.ZipFile(BytesIO(content)) as archive:
             unpacked = sum(entry.file_size for entry in archive.infolist())
@@ -59,13 +60,17 @@ def text_to_markdown(content: bytes) -> str:
         raise ValueError("Không nhận ra bảng mã của tệp. Hãy lưu lại tệp ở dạng UTF-8.") from error
 
 
-def csv_to_markdown(content: bytes) -> str:
+def read_csv_rows(content: bytes) -> Iterator[list[str]]:
     text = text_to_markdown(content)
     try:
         dialect = csv.Sniffer().sniff(text[:10_000], delimiters=",;\t|")
     except csv.Error:  # A single column has no delimiter to detect.
         dialect = csv.excel
-    return _markdown_table(csv.reader(StringIO(text), dialect))
+    return csv.reader(StringIO(text), dialect)
+
+
+def csv_to_markdown(content: bytes) -> str:
+    return _markdown_table(read_csv_rows(content))
 
 
 def html_to_markdown(content: bytes) -> str:
@@ -95,7 +100,7 @@ def html_to_markdown(content: bytes) -> str:
 
 
 def docx_to_markdown(content: bytes) -> str:
-    document = docx.Document(_open_office_file(content))
+    document = docx.Document(open_office_file(content))
     blocks: list[str] = []
     for item in document.iter_inner_content():
         if isinstance(item, Table):
@@ -114,7 +119,7 @@ def docx_to_markdown(content: bytes) -> str:
     return "\n\n".join(filter(None, blocks))
 
 
-def _cell_text(value: object, number_format: str) -> str:
+def cell_text(value: object, number_format: str) -> str:
     if value is None:
         return ""
     if isinstance(value, datetime) and value.time() == time():
@@ -127,22 +132,33 @@ def _cell_text(value: object, number_format: str) -> str:
     return str(value)
 
 
-def _sheet_to_markdown(sheet) -> str:
-    rows = [[_cell_text(cell.value, cell.number_format) for cell in row] for row in sheet.iter_rows()]
-    # Repeat a vertically merged label on each of its rows, or the rows lose their meaning.
+def fill_merged_cells(sheet: Worksheet, rows: list[list]) -> list[list]:
+    """Repeat a vertically merged label on each of its rows, or the rows lose their meaning."""
+    filled = [list(row) for row in rows]
     for merged in sheet.merged_cells.ranges:
         for row in range(merged.min_row, merged.max_row):
-            rows[row][merged.min_col - 1] = rows[merged.min_row - 1][merged.min_col - 1]
+            filled[row][merged.min_col - 1] = rows[merged.min_row - 1][merged.min_col - 1]
+    return filled
 
-    # Lines above the table (report title, unit, date) have one filled cell: they are not the header.
-    header = next((i for i, row in enumerate(rows) if sum(map(bool, row)) > 1), len(rows))
+
+def header_position(rows: list[list]) -> int:
+    """Lines above a table (report title, unit, date) have one filled cell: they are not the header."""
+    return next(
+        (i for i, row in enumerate(rows) if sum(value is not None and value != "" for value in row) > 1), len(rows)
+    )
+
+
+def _sheet_to_markdown(sheet: Worksheet) -> str:
+    rows = [[cell_text(cell.value, cell.number_format) for cell in row] for row in sheet.iter_rows()]
+    rows = fill_merged_cells(sheet, rows)
+    header = header_position(rows)
     intro = [text for row in rows[:header] for text in row if text]
     return "\n\n".join(filter(None, [*intro, _markdown_table(rows[header:])]))
 
 
 def xlsx_to_markdown(content: bytes) -> str:
     # data_only: the last computed value instead of the formula.
-    workbook = openpyxl.load_workbook(_open_office_file(content), data_only=True)
+    workbook = openpyxl.load_workbook(open_office_file(content), data_only=True)
     sheets = [(sheet.title, _sheet_to_markdown(sheet)) for sheet in workbook.worksheets]
     return "\n\n".join(f"# {title}\n\n{body}" for title, body in sheets if body)
 
@@ -160,13 +176,13 @@ def _chart_to_markdown(chart) -> str:
     plot = chart.plots[0]
     rows = [["", *(series.name for series in plot.series)]]
     for position, category in enumerate(plot.categories):
-        rows.append([str(category), *(_cell_text(series.values[position], "") for series in plot.series)])
+        rows.append([str(category), *(cell_text(series.values[position], "") for series in plot.series)])
     return _markdown_table(rows)
 
 
 def pptx_to_markdown(content: bytes) -> str:
     slides: list[str] = []
-    for number, slide in enumerate(Presentation(_open_office_file(content)).slides, start=1):
+    for number, slide in enumerate(Presentation(open_office_file(content)).slides, start=1):
         title = slide.shapes.title
         blocks = [f"## {' '.join(title.text.split())}"] if title is not None and title.text.strip() else []
         for shape in _iter_shapes(slide.shapes):
