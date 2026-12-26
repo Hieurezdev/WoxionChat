@@ -3,12 +3,12 @@ import logging
 import gridfs
 import pymongo
 from bson import ObjectId
-from google import genai
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
 import hashlib
-from functools import lru_cache
+
+from SemanticChunking.embeddings import embed_texts
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -17,16 +17,6 @@ logger = logging.getLogger(__name__)
 _embedding_cache = {}
 _cache_lock = threading.Lock()
 
-# Lazy genai client
-_genai_client: genai.Client | None = None
-
-def _get_genai_client() -> genai.Client:
-    """Returns a lazily initialised google-genai Client."""
-    global _genai_client
-    if _genai_client is None:
-        api_key = os.environ.get('GOOGLE_API_KEY') or os.environ.get('google_api_key')
-        _genai_client = genai.Client(api_key=api_key)
-    return _genai_client
 
 def safe_log_info(message: str):
     """Safely log info messages with Unicode characters."""
@@ -85,36 +75,6 @@ def get_db():
         raise RuntimeError("Database is not initialized. Call init_db() first.")
     return db_client
 
-_bge_model = None
-_bge_model_lock = threading.Lock()
-
-def _get_bge_model():
-    global _bge_model
-    if _bge_model is None:
-        with _bge_model_lock:
-            if _bge_model is None:
-                try:
-                    from sentence_transformers import SentenceTransformer
-                    import torch
-                    # Utilize MPS on macOS for faster encoding if available
-                    device = "mps" if torch.backends.mps.is_available() else "cpu"
-                    _bge_model = SentenceTransformer("BAAI/bge-m3", device=device)
-                except ImportError as exc:
-                    safe_log_error("Failed to import sentence-transformers for BGE-M3")
-                    raise RuntimeError("BGE-M3 requires 'sentence-transformers' package.") from exc
-    return _bge_model
-
-def _get_bge_embedding(text: str) -> list[float]:
-    prepared_text = f"task: sentence similarity | query: {text.strip()}"
-    model_instance = _get_bge_model()
-    embedding = model_instance.encode(
-        prepared_text,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-    )
-    # Return full 1024 dimensions
-    return embedding.tolist()
-
 def get_embedding(text, model='BAAI/bge-m3'):
     """Get embeddings for text using BGE-M3 with caching."""
     # Create cache key
@@ -127,7 +87,7 @@ def get_embedding(text, model='BAAI/bge-m3'):
     
     try:
         start_time = time.time()
-        embedding = _get_bge_embedding(text)
+        embedding = embed_texts([text])[0]
         
         # Cache the result
         with _cache_lock:
@@ -144,52 +104,6 @@ def get_embedding(text, model='BAAI/bge-m3'):
     except Exception as e:
         safe_log_error(f"Error getting BGE-M3 embedding: {e}", exc_info=True)
         raise
-
-def get_embedding_batch(texts, model='BAAI/bge-m3'):
-    """Get embeddings for multiple texts efficiently in batches using BGE-M3."""
-    results = [None] * len(texts)
-    uncached_texts = []
-    uncached_indices = []
-    
-    # Check cache for all texts
-    with _cache_lock:
-        for i, text in enumerate(texts):
-            cache_key = hashlib.md5(f"{text}:{model}".encode()).hexdigest()
-            if cache_key in _embedding_cache:
-                results[i] = _embedding_cache[cache_key]
-            else:
-                uncached_texts.append(text)
-                uncached_indices.append(i)
-    
-    # Generate embeddings for uncached texts
-    if uncached_texts:
-        try:
-            start_time = time.time()
-            prepared_texts = [f"task: sentence similarity | query: {t.strip()}" for t in uncached_texts]
-            
-            # Batch encoding is significantly faster than ThreadPoolExecutor on single sentence loops
-            embeddings = _get_bge_model().encode(
-                prepared_texts,
-                batch_size=32,
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-                show_progress_bar=False
-            )
-            
-            with _cache_lock:
-                for idx, emb in zip(uncached_indices, embeddings):
-                    emb_list = emb.tolist()
-                    results[idx] = emb_list
-                    cache_key = hashlib.md5(f"{texts[idx]}:{model}".encode()).hexdigest()
-                    _embedding_cache[cache_key] = emb_list
-            
-            batch_time = time.time() - start_time
-            safe_log_info(f"Generated {len(uncached_texts)} embeddings in batch in {batch_time:.3f}s")
-            
-        except Exception as e:
-            safe_log_error(f"Error in batch embedding generation: {e}", exc_info=True)
-    
-    return results
 
 USER_COLLECTION = "user_documents_chunking"
 ADMIN_COLLECTION = "admin_documents_chunking"

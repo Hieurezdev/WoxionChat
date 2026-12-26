@@ -1,4 +1,3 @@
-import os
 import logging
 import random
 import re
@@ -7,13 +6,7 @@ import unicodedata
 from typing import List, Dict, Any, Sequence, TypedDict
 from langchain.agents import tool
 from langchain_core.messages import BaseMessage, HumanMessage
-from .db import (
-    find_admin_documents_hybrid_search,
-    find_similar_documents_hybrid_search,
-    get_embedding
-)
 import json
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import requests
 from .config import get_settings
@@ -180,37 +173,6 @@ Không ghi mật khẩu hay mã bí mật. Không thêm điều không có trong
         # Callers store the result: a made-up summary would pollute the memory.
         safe_log_error(f"Error in summarize_conversation: {e}")
         raise
-
-@tool
-def find_documents_parallel(search_query: str, uploader_username: str) -> Dict[str, List[dict]]:
-    """
-    Tìm kiếm tài liệu từ cả user và admin song song để tối ưu tốc độ với shared embedding
-    """
-    query_vector = get_embedding(search_query)
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        user_future = executor.submit(
-            find_similar_documents_hybrid_search, query_vector, search_query, uploader_username
-        )
-        admin_future = executor.submit(find_admin_documents_hybrid_search, query_vector, search_query)
-        return {
-            "user_documents": user_future.result(),
-            "admin_documents": admin_future.result()
-        }
-
-@tool
-def find_document_from_user(search_query: str, uploader_username: str) -> list[dict]:
-    """
-    Tìm kiếm tài liệu từ người dùng
-    """
-    return find_similar_documents_hybrid_search(get_embedding(search_query), search_query, uploader_username)
-
-@tool
-def find_document_from_admin(search_query: str, uploader_username: str) -> list[dict]:
-    """
-    Tìm kiếm tài liệu từ admin (uploader_username không dùng: kho admin là kho chung)
-    """
-    return find_admin_documents_hybrid_search(get_embedding(search_query), search_query)
-
 
 _SMALL_TALK_PATTERNS = {
     "greeting": [

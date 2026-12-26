@@ -1,5 +1,4 @@
 import json
-import os
 import time
 import logging
 import hashlib
@@ -14,7 +13,6 @@ from langchain_core.messages import AIMessageChunk, HumanMessage
 
 from .agent import AgentState, summarize_history
 from .memory import MemoryManager
-from .db import get_embedding, find_admin_documents_hybrid_search, find_similar_documents_hybrid_search
 
 logger = logging.getLogger(__name__)
 
@@ -29,29 +27,6 @@ UNCITED_SOURCES = 5
 class ChatRequest(BaseModel):
     message: str
     user_id: Optional[str] = None
-
-class SearchRequest(BaseModel):
-    user_id: Optional[str] = None
-    query: str = ""
-    limit: int = 10
-    search_type: str = "hybrid"  # "hybrid" | "vector"
-
-class AdminSearchRequest(BaseModel):
-    user_id: Optional[str] = None
-    query: str
-    limit: int = 10
-
-class PreferencesRequest(BaseModel):
-    pass  # arbitrary JSON; handled via Request body
-
-class PerformanceTestRequest(BaseModel):
-    search_query: str = "test performance query"
-    user_id: str = "test_user"
-
-class DebugToolsRequest(BaseModel):
-    search_query: str = "test query"
-    user_id: str = "test_user"
-
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -270,167 +245,6 @@ async def save_user_preferences(user_id: str, request: Request):
     except Exception as e:
         logger.error(f"Error saving preferences for user {user_id}: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to save preferences: {str(e)}")
-
-
-@router.post("/search/user-documents")
-def search_user_documents(body: SearchRequest, request: Request):
-    try:
-        user_id = body.user_id or generate_user_id(request)
-        search_query = body.query
-        limit = body.limit
-        search_type = body.search_type
-
-        logger.info(f"Searching documents for user_id: {user_id}, query: '{search_query}'")
-
-        if search_query:
-            results = find_similar_documents_hybrid_search(
-                query_vector=get_embedding(search_query),
-                search_query=search_query,
-                uploader_username=user_id,
-                limit=limit,
-            )
-        else:
-            from .db import get_db
-            db = get_db()
-            collection = db["user_documents_chunking"]
-            results = list(
-                collection.find(
-                    {"uploader_username": user_id},
-                    {"_id": 1, "content": 1, "uploader_username": 1},
-                ).limit(limit)
-            )
-
-        return {
-            "user_id": user_id,
-            "search_query": search_query,
-            "search_type": search_type,
-            "results_count": len(results),
-            "results": results,
-            "success": True,
-        }
-    except Exception as e:
-        logger.error(f"Error searching user documents: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to search documents: {str(e)}")
-
-
-@router.post("/search/admin-documents")
-def search_admin_documents(body: AdminSearchRequest, request: Request):
-    try:
-        user_id = body.user_id or generate_user_id(request)
-        search_query = body.query
-        limit = body.limit
-
-        logger.info(f"Searching admin documents for user_id: {user_id}, query: '{search_query}'")
-
-        results = find_admin_documents_hybrid_search(get_embedding(search_query), search_query, limit)
-
-        return {
-            "user_id": user_id,
-            "search_query": search_query,
-            "results_count": len(results),
-            "results": results,
-            "success": True,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error searching admin documents: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to search admin documents: {str(e)}")
-
-
-@router.post("/test/performance")
-def test_performance(body: PerformanceTestRequest):
-    try:
-        from .tools import find_document_from_user, find_document_from_admin, find_documents_parallel
-
-        search_query = body.search_query
-        user_id = body.user_id
-        results = {"query": search_query, "user_id": user_id, "timestamp": time.time()}
-
-        # Sequential
-        try:
-            seq_start = time.time()
-            user_start = time.time()
-            user_docs = find_document_from_user.invoke({"search_query": search_query, "uploader_username": user_id})
-            user_time = time.time() - user_start
-            adm_start = time.time()
-            admin_docs = find_document_from_admin.invoke({"search_query": search_query, "uploader_username": user_id})
-            adm_time = time.time() - adm_start
-            results["sequential"] = {
-                "user_docs_count": len(user_docs),
-                "admin_docs_count": len(admin_docs),
-                "user_docs_time": round(user_time, 3),
-                "admin_docs_time": round(adm_time, 3),
-                "total_time": round(time.time() - seq_start, 3),
-                "success": True,
-            }
-        except Exception as e:
-            results["sequential"] = {"error": str(e), "success": False}
-
-        # Parallel
-        try:
-            par_start = time.time()
-            parallel_docs = find_documents_parallel.invoke({"search_query": search_query, "uploader_username": user_id})
-            results["parallel"] = {
-                "user_docs_count": len(parallel_docs.get("user_documents", [])),
-                "admin_docs_count": len(parallel_docs.get("admin_documents", [])),
-                "total_time": round(time.time() - par_start, 3),
-                "success": True,
-            }
-        except Exception as e:
-            results["parallel"] = {"error": str(e), "success": False}
-
-        if results.get("sequential", {}).get("success") and results.get("parallel", {}).get("success"):
-            s = results["sequential"]["total_time"]
-            p = results["parallel"]["total_time"]
-            improvement = ((s - p) / s) * 100 if s else 0
-            results["comparison"] = {
-                "improvement_percent": round(improvement, 1),
-                "speedup_factor": round(s / p, 2) if p else 0,
-                "time_saved_seconds": round(s - p, 3),
-                "recommendation": "Parallel execution is faster" if improvement > 0 else "Sequential is faster",
-            }
-
-        return {"performance_test": results, "success": True}
-
-    except Exception as e:
-        logger.error(f"Error in performance test: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/debug/tools")
-def debug_tools(body: DebugToolsRequest):
-    try:
-        from .tools import find_document_from_user, find_document_from_admin
-        from .db import get_embedding
-
-        search_query = body.search_query
-        user_id = body.user_id
-        results = {}
-
-        try:
-            embedding = get_embedding(search_query)
-            results["embedding"] = {"success": True, "length": len(embedding) if embedding else 0}
-        except Exception as e:
-            results["embedding"] = {"error": str(e)}
-
-        try:
-            user_docs = find_document_from_user.invoke({"search_query": search_query, "uploader_username": user_id})
-            results["user_documents"] = {"success": True, "count": len(user_docs), "documents": user_docs[:2]}
-        except Exception as e:
-            results["user_documents"] = {"error": str(e)}
-
-        try:
-            admin_docs = find_document_from_admin.invoke({"search_query": search_query, "uploader_username": user_id})
-            results["admin_documents"] = {"success": True, "count": len(admin_docs), "documents": admin_docs[:2]}
-        except Exception as e:
-            results["admin_documents"] = {"error": str(e)}
-
-        return {"query": search_query, "user_id": user_id, "results": results, "success": True}
-
-    except Exception as e:
-        logger.error(f"Error in debug_tools: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ── ACE Playbook Integration Routes ─────────────────────────────────────────

@@ -6,7 +6,6 @@ from fastapi import FastAPI
 from .config import get_settings, load_environment
 from .db import init_db
 from .agent import create_agent_graph
-from .models import ModelRegistry
 from .routes import router
 from langchain_openai import ChatOpenAI
 
@@ -49,10 +48,9 @@ async def lifespan(app: FastAPI):
         logger.error(f"Database initialisation failed: {e}")
         raise
 
-    # ── LangChain LLMs + ModelRegistry + Agent graph ─────────────────────────────────
+    # ── LangChain LLM + Agent graph ─────────────────────────────────
     try:
-        # 1. LLM Proxy (Qwen)—used for RAG answering and tool-calls
-        gemini_llm = ChatOpenAI(
+        llm = ChatOpenAI(
             model=settings.PROXY_MODEL,
             base_url=settings.PROXY_BASE_URL,
             api_key=settings.PROXY_API_KEY,
@@ -63,23 +61,8 @@ async def lifespan(app: FastAPI):
         )
         logger.info(f"Proxy LLM initialised: {settings.PROXY_MODEL} @ {settings.PROXY_BASE_URL}")
 
-        # 2. Local/self-hosted model via OpenAI-compatible endpoint
-        local_llm = ChatOpenAI(
-            model=settings.LOCAL_LLM_MODEL,
-            base_url=settings.LOCAL_LLM_BASE_URL,
-            api_key=settings.LOCAL_LLM_API_KEY,
-            temperature=0.3,
-            max_tokens=None,
-            timeout=120,
-            max_retries=2,
-        )
-        logger.info(f"Local LLM initialised: {settings.LOCAL_LLM_MODEL} @ {settings.LOCAL_LLM_BASE_URL}")
-
-        model_registry = ModelRegistry(gemini=gemini_llm, local=local_llm)
-
-        # Chạy ở chế độ SINGLE-MODEL (chỉ dùng Proxy LLM) để demo theo yêu cầu
-        _agent_graph = create_agent_graph(gemini_llm)
-        logger.info("LangGraph agent compiled (single-model: proxy).")
+        _agent_graph = create_agent_graph(llm)
+        logger.info("LangGraph agent compiled.")
     except Exception as e:
         logger.error(f"Agent graph creation failed: {e}")
         raise

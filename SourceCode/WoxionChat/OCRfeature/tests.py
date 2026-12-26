@@ -13,6 +13,7 @@ from SemanticChunking.services import split_markdown
 
 from . import services, views, vision_ocr
 from .extractors import csv_to_markdown, docx_to_markdown, html_to_markdown, pptx_to_markdown, text_to_markdown, xlsx_to_markdown
+from .models import AdminOCRResult, OCRResultFactory, UserOCRResult
 from .services import FileUploadService
 
 
@@ -132,12 +133,15 @@ class VisionOcrTests(SimpleTestCase):
             vision_ocr._read_page(session, pages[0])
 
 
-class OcrStatusAccessTests(SimpleTestCase):
-    def test_status_needs_permission_for_the_result(self):
-        user = SimpleNamespace(username="an")
-        for view in (views.ocr_status, views.api_ocr_result):
-            for current, visible, expected in ((None, object(), 404), (user, None, 404), (user, object(), 200)):
-                with patch.object(views, "get_current_user", return_value=current), \
-                        patch.object(views.OCRResultFactory, "get_result_by_id", return_value=visible), \
-                        patch.object(views.OCRProcessingService, "get_processing_status", return_value={}):
-                    self.assertEqual(view(RequestFactory().get("/"), "1").status_code, expected)
+class FilePageTests(SimpleTestCase):
+    def test_results_of_a_file_are_queried_by_file_newest_first(self):
+        old, new = SimpleNamespace(created_at=datetime(2026, 1, 1)), SimpleNamespace(created_at=datetime(2026, 1, 2))
+        with patch.object(AdminOCRResult, "objects", return_value=[old]) as admin, \
+                patch.object(UserOCRResult, "objects", return_value=[new]) as user:
+            self.assertEqual(OCRResultFactory.get_results_for_file(SimpleNamespace(id="f1")), [new, old])
+        admin.assert_called_once_with(source_file="f1")
+        user.assert_called_once_with(source_file="f1")
+
+    def test_a_link_cannot_delete_or_reprocess_a_file(self):
+        for view in (views.delete_file, views.process_ocr):
+            self.assertEqual(view(RequestFactory().get("/"), "f1").status_code, 405)

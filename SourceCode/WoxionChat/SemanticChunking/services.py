@@ -3,105 +3,14 @@ import re
 import logging
 import time
 from dataclasses import dataclass
-from threading import Lock
-from typing import List, Any
 from dotenv import load_dotenv
 
+from .embeddings import embed_texts
 from .models import AdminDocumentChunking, UserDocumentChunking
 
 load_dotenv()
 
 logger = logging.getLogger(__name__)
-
-EMBEDDING_MODEL = "BAAI/bge-m3"
-EMBEDDING_OUTPUT_DIMENSIONALITY = 1024
-
-_bge_model: Any | None = None
-_bge_model_lock = Lock()
-
-
-def _get_bge_model() -> Any:
-    global _bge_model
-    if _bge_model is None:
-        with _bge_model_lock:
-            if _bge_model is None:
-                try:
-                    from sentence_transformers import SentenceTransformer  # pyright: ignore[reportMissingImports]
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "BGE-M3 yêu cầu cài đặt package 'sentence-transformers'."
-                    ) from exc
-                import torch
-                # Utilize MPS on macOS for faster encoding if available
-                device = "mps" if torch.backends.mps.is_available() else "cpu"
-                _bge_model = SentenceTransformer(EMBEDDING_MODEL, device=device)
-    return _bge_model
-
-
-# ---------------------------------------------------------------------------
-# Embedding helpers
-# ---------------------------------------------------------------------------
-
-def _prepare_embedding_text(text: str, task: str) -> str:
-    text = text.strip()
-    return f"task: {task} | query: {text}"
-
-
-async def get_embedding(
-    text: str,
-    task: str = "sentence similarity",
-    model: str = EMBEDDING_MODEL,
-) -> list[float]:
-    prepared_text = _prepare_embedding_text(text, task)
-
-    def _encode() -> list[float]:
-        embedding = _get_bge_model().encode(
-            prepared_text,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-        )
-        return embedding.tolist()
-
-    try:
-        return await asyncio.to_thread(_encode)
-    except Exception as exc:
-        raise Exception(f"Lỗi khi gọi BGE-M3 Embedding: {exc}") from exc
-
-
-async def get_embeddings_batch(
-    texts: List[str],
-    task: str = "sentence similarity",
-    model: str = EMBEDDING_MODEL,
-    batch_size: int = 50
-) -> List[List[float]]:
-    """
-    Get embeddings for a list of texts in batches using local BGE-M3 model.
-    """
-    if not texts:
-        return []
-
-    embeddings = []
-    for i in range(0, len(texts), batch_size):
-        batch = texts[i:i + batch_size]
-        prepared_batch = [_prepare_embedding_text(t, task) for t in batch]
-        
-        def _encode_batch() -> List[List[float]]:
-            emb = _get_bge_model().encode(
-                prepared_batch,
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-                batch_size=len(prepared_batch)
-            )
-            return emb.tolist()
-            
-        try:
-            batch_emb = await asyncio.to_thread(_encode_batch)
-            embeddings.extend(batch_emb)
-        except Exception as exc:
-            raise Exception(f"Lỗi khi gọi BGE-M3 Embedding Batch: {exc}") from exc
-            
-    return embeddings
-
 
 # ---------------------------------------------------------------------------
 # Structure-aware chunker
@@ -292,10 +201,8 @@ async def index_document(
         raise ValueError(f"Tài liệu '{title}' không có nội dung để lập chỉ mục.")
 
     # The title and heading give the embedding the context a lone passage lacks.
-    # The task must equal the one used for queries in agenticRAG/db.py.
-    embeddings = await get_embeddings_batch(
-        ["\n".join(filter(None, [title, chunk.heading, chunk.content])) for chunk in chunks],
-        task="sentence similarity",
+    embeddings = await asyncio.to_thread(
+        embed_texts, ["\n".join(filter(None, [title, chunk.heading, chunk.content])) for chunk in chunks]
     )
 
     model = chunk_model_for_role(role)

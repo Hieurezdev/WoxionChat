@@ -11,11 +11,6 @@ class Settings(BaseSettings):
     GOOGLE_API_KEY: str = ""
     GOOGLE_CSE_ID: str = ""
 
-    # Self-hosted / local LLM (OpenAI-compatible API)
-    LOCAL_LLM_BASE_URL: str = "http://localhost:8080/v1"   # e.g. vLLM, Ollama, LM Studio
-    LOCAL_LLM_MODEL: str = "local-model"                   # model name on the server
-    LOCAL_LLM_API_KEY: str = "not-needed"                  # placeholder if server requires a key
-
     # LLM Proxy Configuration
     PROXY_API_KEY: str = "458d41f783134eb3715cc8f371af8351"
     PROXY_BASE_URL: str = "http://171.226.10.154:8080/v1"

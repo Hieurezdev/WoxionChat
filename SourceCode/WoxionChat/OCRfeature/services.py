@@ -276,35 +276,3 @@ class OCRProcessingService:
             except Exception as error:
                 logger.warning(f"Could not delete uploaded file from Mistral: {error}")
         return [page.markdown or "" for page in sorted(response.pages, key=lambda page: page.index)]
-
-    @staticmethod
-    def get_processing_status(ocr_result_id: str) -> Dict[str, Any]:
-        """Lấy trạng thái OCR - ✅ UPDATED: Tìm trong cả admin_database và user_database"""
-        # Try to find in new collections first
-        logger.info("Get processing status ...")
-        from .models import AdminOCRResult, UserOCRResult, OCRResult
-        
-        ocr_result = None
-        
-        # Check admin database
-        ocr_result = AdminOCRResult.objects(id=ocr_result_id).first()
-        if not ocr_result:
-            # Check user database  
-            ocr_result = UserOCRResult.objects(id=ocr_result_id).first()
-        if not ocr_result:
-            # Fallback to legacy collection
-            ocr_result = OCRResult.objects(id=ocr_result_id).first()
-        
-        if not ocr_result:
-            raise ValueError(f"OCR result with ID {ocr_result_id} not found")
-        
-        return {
-            "id": str(ocr_result.id),
-            "status": ocr_result.status,
-            "is_completed": ocr_result.is_completed,
-            "is_successful": ocr_result.is_successful,
-            "error_message": ocr_result.error_message,
-            "created_at": ocr_result.created_at.isoformat() if ocr_result.created_at else None,
-            "completed_at": ocr_result.completed_at.isoformat() if ocr_result.completed_at else None,
-            "collection": ocr_result._meta.get('collection', 'unknown')  # Add collection info for debugging
-        }

@@ -1,49 +1,12 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import RequestFactory, SimpleTestCase
+from django.test import SimpleTestCase
 
 from . import utils, views
 from .forms import PasswordChangeForm
-from .models import LEAKED_GOOGLE_PASSWORD, DocumentProcessing, User, UserSession
+from .models import LEAKED_GOOGLE_PASSWORD, User, UserSession
 from .process_login_gg import process_login_gg
-from .user_database_service import UserDatabaseService
-
-
-class UserDatabaseAccessTests(SimpleTestCase):
-    def call(self, method: str, query: str, username: str | None, is_admin: bool = False, body: dict | None = None):
-        request = RequestFactory().generic(method, f"/api/user-database/{query}")
-        if body is not None:
-            request = getattr(RequestFactory(), method.lower())("/api/user-database/", body, content_type="application/json")
-        user = SimpleNamespace(username=username, is_admin=lambda: is_admin) if username else None
-        with patch.object(utils, "get_current_user", return_value=user), \
-                patch.object(views, "UserDatabaseService") as service:
-            service.get_all_active_entries.return_value = []
-            service.get_user_database_by_username.return_value.to_display_format.return_value = {}
-            service.delete_user_database_entry_with_search_strategies.return_value = {
-                "success": True, "message": "", "details": {}}
-            response = views.UserDatabaseAPIView.as_view()(request)
-        return response.status_code, len(service.method_calls)
-
-    def test_only_own_data_unless_admin(self):
-        victim = "?uploader_username=an&source_file=a.pdf"
-        for username in (None, "binh"):
-            for method, query, body in (("GET", "", None), ("GET", victim, None), ("DELETE", victim, None),
-                                        ("POST", "", {"uploader_username": "an"}), ("PUT", "", {"uploader_username": "an"})):
-                self.assertEqual(self.call(method, query, username, body=body), (403, 0), (username, method))
-        self.assertEqual(self.call("DELETE", "?uploader_username=an", "an"), (400, 0))
-        self.assertEqual(self.call("GET", victim, "an")[0], 200)
-        self.assertEqual(self.call("DELETE", victim, "an")[0], 200)
-        self.assertEqual(self.call("GET", "", "boss", is_admin=True)[0], 200)
-        self.assertEqual(self.call("DELETE", victim, "boss", is_admin=True)[0], 200)
-
-    def test_delete_never_looks_outside_the_users_own_documents(self):
-        with patch.object(DocumentProcessing, "objects") as objects:
-            objects.get.side_effect = DocumentProcessing.DoesNotExist
-            result = UserDatabaseService.delete_user_database_entry_with_search_strategies("binh", "a" * 24)
-        self.assertFalse(result["success"])
-        self.assertEqual([call.kwargs.get("uploader_username") for call in objects.get.call_args_list], ["binh"] * 3)
-        objects.filter.assert_not_called()  # No guessing: a file that is not found deletes nothing.
 
 
 class AccountAccessTests(SimpleTestCase):

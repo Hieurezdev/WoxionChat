@@ -2,7 +2,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
 from accounts.utils import require_user
-from .services import create_note, get_notes_by_user, get_note_by_id, update_note, delete_note
+from .services import create_note, get_notes_by_user, update_note, delete_note
 
 @api_view(['GET'])
 def list_notes(request):

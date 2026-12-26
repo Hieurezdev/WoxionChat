@@ -1,28 +1,12 @@
 from django.db import models 
-from django.core.exceptions import ValidationError
-from django.utils.translation import gettext_lazy as _
 from django.utils import timezone
 import mongoengine as me
 import datetime
 import os
 import logging 
 
-from .extractors import SUPPORTED_EXTENSIONS
 
 logger = logging.getLogger(__name__)
-
-def validate_file_extension(value):
-    if hasattr(value, 'filename'):
-        filename = value.filename
-    ext = os.path.splitext(filename)[1].lower()
-    if ext not in SUPPORTED_EXTENSIONS:
-        raise ValidationError(
-            f'File extension "{ext}" is not allowed. '
-            f'Allowed file extensions: {", ".join(SUPPORTED_EXTENSIONS)}'
-        )
-
-def user_upload_path(instance, filename):
-    return f'uploads/{instance.uploader.id}/{timezone.now().strftime("%Y-%m-%d")}/{filename}'
 
 def get_utc_now():
     """Get current UTC datetime"""
@@ -159,16 +143,8 @@ class BaseOCRResult(me.Document):
     
     # Status properties
     @property
-    def is_completed(self):
-        return self.status in ['completed', 'failed']
-    
-    @property
     def is_successful(self):
         return self.status == 'completed'
-    
-    @property
-    def has_result(self):
-        return bool(self.result_data)
     
     # State management methods
     def mark_as_processing(self):
@@ -200,10 +176,6 @@ class BaseOCRResult(me.Document):
             time_diff = self.completed_at - self.created_at
             self.processing_time_seconds = time_diff.total_seconds()
         self.save()
-    
-    def get_structured_content(self):
-        """Get structured content from result_data"""
-        return self.result_data.get('structured_content', {})
     
     def get_markdown_content(self):
         """Get markdown content from result_data or raw_markdown field"""
@@ -258,80 +230,12 @@ class OCRResultFactory:
             return UserOCRResult(source_file=str(uploaded_file.id), **kwargs)
     
     @staticmethod
-    def get_results_for_user(user):
-        """
-        Lấy tất cả OCR results cho một user từ collection phù hợp
-        Handles DBRef errors gracefully and skips orphaned results
-        """
-        results = []
-        if user.is_admin():
-            # Admin có thể xem tất cả results từ cả 2 collections
-            try:
-                admin_results = list(AdminOCRResult.objects())
-                # Filter out orphaned results
-                for result in admin_results:
-                    try:
-                        # Test if source_file is accessible
-                        if result.source_file:
-                            results.append(result)
-                    except Exception:
-                        # Skip orphaned results with broken DBRef
-                        continue
-                        
-                user_results = list(UserOCRResult.objects())
-                # Filter out orphaned results
-                for result in user_results:
-                    try:
-                        # Test if source_file is accessible
-                        if result.source_file:
-                            results.append(result)
-                    except Exception:
-                        # Skip orphaned results with broken DBRef
-                        continue
-                        
-            except Exception as e:
-                logger.warning(f"Error getting admin results: {e}")
-                
-        else:
-            # User thường chỉ xem được results của mình từ user_database
-            try:
-                user_files = UploadedFile.objects(uploader_id=str(user.id))
-                user_results = UserOCRResult.objects(source_file__in=[str(f.id) for f in user_files])
-                # Filter out orphaned results
-                for result in user_results:
-                    try:
-                        # Test if source_file is accessible
-                        if result.source_file:
-                            results.append(result)
-                    except Exception:
-                        # Skip orphaned results with broken DBRef
-                        continue
-            except Exception as e:
-                import logging
-                logger = logging.getLogger(__name__)
-                logger.warning(f"Error getting user results: {e}")
-                
-        return results
-    
-    @staticmethod
-    def get_result_by_id(result_id, user):
-        """
-        Lấy OCR result theo ID, check permission dựa trên user role
-        """
-        if user.is_admin():
-            # Admin có thể access cả 2 collections
-            result = AdminOCRResult.objects(id=result_id).first()
-            if not result:
-                result = UserOCRResult.objects(id=result_id).first()
-            return result
-        else:
-            # User thường chỉ access được user_database và chỉ file của mình
-            result = UserOCRResult.objects(id=result_id).first()
-            if result and result.source_file:
-                # Check if the source file belongs to this user
-                source_file = UploadedFile.objects(id=result.source_file).first()
-                if source_file and source_file.uploader_id == str(user.id):
-                    return result
-            return None
-
-
+    def get_results_for_file(uploaded_file):
+        """Every OCR run of a file, newest first. The caller checks that the user may see the file."""
+        # Both collections: the uploader's role may have changed between two runs.
+        results = [
+            result
+            for model in (AdminOCRResult, UserOCRResult)
+            for result in model.objects(source_file=str(uploaded_file.id))
+        ]
+        return sorted(results, key=lambda result: result.created_at, reverse=True)

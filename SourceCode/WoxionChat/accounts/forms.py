@@ -299,30 +299,6 @@ class UserUpdateForm(forms.Form):
         return self.instance
 
 
-class RoleChangeForm(forms.Form):
-    """Form đơn giản để thay đổi role"""
-    role = forms.ChoiceField(
-        choices=User.ROLES,
-        widget=forms.Select(attrs={
-            'class': 'form-select'
-        })
-    )
-
-    def __init__(self, current_user, target_user, *args, **kwargs):
-        self.current_user = current_user
-        self.target_user = target_user
-        super().__init__(*args, **kwargs)
-
-    def clean_role(self):
-        role = self.cleaned_data['role']
-        
-        # Only admin can change roles to admin
-        if role == 'admin' and not self.current_user.is_admin():
-            raise ValidationError("Chỉ quản trị viên mới có thể gán vai trò quản trị viên")
-            
-        return role 
-
-
 class PasswordChangeForm(forms.Form):
     """Form đổi mật khẩu người dùng"""
     current_password = forms.CharField(
@@ -417,4 +393,4 @@ class PasswordChangeForm(forms.Form):
             return True
         except Exception as e:
             print(f"Error saving new password: {e}")
-            return False 
+            return False

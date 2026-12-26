@@ -1,7 +1,7 @@
 import logging
 import operator
 import re
-from typing import Annotated, Optional, Sequence, TypedDict, Union
+from typing import Annotated, Optional, Sequence, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -10,7 +10,6 @@ from langgraph.graph import END, StateGraph
 
 from .config import get_settings
 from .memory import MemoryManager
-from .models import ModelRegistry
 from .prompts import LANGGRAPH_AGENT_PROMPT_SYSTEM
 from .db import list_readable_files
 from .retrieval import (
@@ -174,34 +173,13 @@ def summarize_history(memory_manager: MemoryManager, user_id: str) -> None:
         memory_manager.save_conversation_summary(user_id, summary, conversation_id)
 
 
-def create_agent_graph(models: Union[ModelRegistry, BaseChatModel]):
-    """
-    Creates and compiles the LangGraph agent.
-
-    Parameters
-    ----------
-    models : ModelRegistry | BaseChatModel
-        Either a ModelRegistry (multimodel) or a single LLM for backward
-        compatibility.  When a ModelRegistry is provided:
-          - ``models.gemini``  is used for RAG answering
-          - ``models.local``   is used for direct (no-retrieval) responses
-    """
-    # ── Resolve LLMs ─────────────────────────────────────────────────────────
-    if isinstance(models, ModelRegistry):
-        gemini_llm = models.gemini
-        local_llm  = models.local
-        logger.info("AgenticRAG running in MULTIMODEL mode (Proxy + Local).")
-    else:
-        # Backward-compatible: single LLM passed directly
-        gemini_llm = models
-        local_llm  = models
-        logger.info("AgenticRAG running in SINGLE-MODEL mode.")
+def create_agent_graph(llm: BaseChatModel):
+    """Create and compile the LangGraph agent."""
 
     def memory_initialization_node(state: AgentState):
         """Initialize memory manager and load user's memory."""
         try:
             memory_manager = MemoryManager.from_app_config()
-            memory_manager.auto_migrate_old_memory(state['user_id'])
             return {
                 "memory_manager": memory_manager,
                 "short_term_memory": memory_manager.load_short_term_memory(state['user_id']),
@@ -261,21 +239,20 @@ def create_agent_graph(models: Union[ModelRegistry, BaseChatModel]):
             logger.error(f"Error retrieving ACE playbook: {e}")
             playbook_guidelines = ""
 
-        return {"messages": [gemini_llm.invoke(build_answer_messages(state, playbook_guidelines))]}
+        return {"messages": [llm.invoke(build_answer_messages(state, playbook_guidelines))]}
 
     def direct_response_node(state: AgentState):
-        """Use the local model for lightweight, no-retrieval responses."""
+        """Answer small talk without searching documents."""
         get_stream_writer()("write")
         try:
-            answer = local_llm.invoke([
+            answer = llm.invoke([
                 SystemMessage(content=LANGGRAPH_AGENT_PROMPT_SYSTEM),
                 *recent_history(state),
                 HumanMessage(content=state["input"]),
             ])
             return {"messages": [AIMessage(content=answer.content.strip())]}
-        except Exception as local_err:
-            logger.warning(f"[Local] model failed ({local_err}), falling back to Proxy tool")
-            # Fallback to the existing direct_response tool (uses Proxy internally)
+        except Exception as error:
+            logger.warning(f"Direct response failed ({error}), falling back to the direct_response tool")
             result = direct_response.invoke({
                 "user_query": state["input"],
                 "query_type": state["query_type"],

@@ -14,11 +14,7 @@ urlpatterns = [
     
     # OCR processing
     path('process/<str:file_id>/', views.process_ocr, name='process_ocr'),
-    path('results/<str:result_id>/', views.ocr_result_detail, name='ocr_result_detail'),
-    path('results/<str:result_id>/status/', views.ocr_status, name='ocr_status'),
     
     # API endpoints
     path('api/upload/', views.api_upload_file, name='api_upload_file'),
-    path('api/files/<str:file_id>/ocr/', views.api_process_ocr, name='api_process_ocr'),
-    path('api/results/<str:result_id>/', views.api_ocr_result, name='api_ocr_result'),
 ]
