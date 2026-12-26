@@ -1,4 +1,5 @@
 from django.conf import settings
+from rest_framework.exceptions import NotAuthenticated, PermissionDenied
 from .models import User, UserSession
 from datetime import datetime
 import secrets
@@ -71,6 +72,8 @@ def get_current_user(request):
         if not user:
             print(f"DEBUG: User not found in database: {username}")
             return None
+        if not user.is_active:
+            return None
             
         # Debug user role
         if not user.role:
@@ -99,4 +102,21 @@ def logout_user(request):
             pass  # Handle MongoDB connection issues gracefully
     
     # Clear Django session
-    request.session.flush() 
+    request.session.flush()
+
+
+def require_user(request) -> User:
+    """The logged-in user of an API request."""
+    user = get_current_user(request)
+    if not user:
+        raise NotAuthenticated("Bạn cần đăng nhập.")
+    return user
+
+
+def require_own_username(request) -> User:
+    """Like require_user; only admins may name another user in "uploader_username"."""
+    user = require_user(request)
+    requested = {request.query_params.get('uploader_username'), request.data.get('uploader_username')}
+    if requested - {None, user.username} and not user.is_admin():
+        raise PermissionDenied("Bạn không có quyền với tài liệu của người dùng khác.")
+    return user

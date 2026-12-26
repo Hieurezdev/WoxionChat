@@ -1,6 +1,7 @@
 from pathlib import Path
 import mongoengine
 import os
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 # Load environment variables from .env file
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -8,16 +9,24 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 
 
+def required_env(name: str) -> str:
+    """A setting that must never have a default in the source code."""
+    value = os.getenv(name)
+    if not value:
+        raise ImproperlyConfigured(f"Set {name} in the .env file.")
+    return value
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-&(2xt*_5eoht1+00eudkbni74$r5haman_h0)yd!_9x&*=tfgf'
+SECRET_KEY = required_env('DJANGO_SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.getenv('DJANGO_DEBUG', 'false').lower() == 'true'
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
 
 
 # Application definition
@@ -111,9 +120,7 @@ AUTHENTICATION_BACKENDS = [
 
 # MongoDB Atlas Configuration
 MONGODB_ATLAS_SETTINGS = {
-    'CONNECTION_STRING': os.getenv('MONGODB_ATLAS_URI', 
-        'mongodb+srv://hieu:hieu@cluster0.yrpxm.mongodb.net/WoxionChat_db?retryWrites=true&w=majority'
-    ),
+    'CONNECTION_STRING': required_env('MONGODB_ATLAS_URI'),
     'DB_NAME': os.getenv('MONGODB_ATLAS_DB', 'WoxionChat_db'),
 }
 

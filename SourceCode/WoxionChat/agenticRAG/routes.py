@@ -175,16 +175,19 @@ def chat(body: ChatRequest, request: Request, background_tasks: BackgroundTasks)
 
 @router.post("/chat/stream")
 def chat_stream(body: ChatRequest, request: Request, background_tasks: BackgroundTasks):
-    """Same as /chat, as one JSON object per line: "token" events, then "done" or "error"."""
+    """Same as /chat, as one JSON object per line: "step" and "token" events, then "done" or "error"."""
     start_time = time.time()
     graph, initial_state, request_id = _prepare_chat(body, request)
     final_state: dict = {}
 
     def events() -> Iterator[str]:
         try:
-            for mode, item in graph.stream(initial_state, stream_mode=["messages", "values"]):
+            for mode, item in graph.stream(initial_state, stream_mode=["custom", "messages", "values"]):
                 if mode == "values":
                     final_state.update(item)
+                    continue
+                if mode == "custom":
+                    yield json.dumps({"type": "step", "step": item}) + "\n"
                     continue
                 message, metadata = item
                 is_answer = metadata["langgraph_node"] in ("agent", "direct_response")

@@ -262,6 +262,10 @@ class UserDatabase(Document):
         """Get all user database entries by uploader_username"""
         return cls.objects.filter(uploader_username=username)
 
+# Every Google account was created with this password, and it is public in the Git history.
+LEAKED_GOOGLE_PASSWORD = 'google_oauth2_default_password'
+
+
 class User(Document):
     """MongoDB User model for authentication"""
     # User roles constants - simplified to only admin and user
@@ -302,7 +306,7 @@ class User(Document):
         
     def check_password(self, raw_password):
         """Check if provided password is correct"""
-        return check_password(raw_password, self.password)
+        return raw_password != LEAKED_GOOGLE_PASSWORD and check_password(raw_password, self.password)
     
     def get_full_name(self):
         """Return full name"""
@@ -362,7 +366,7 @@ class User(Document):
     def authenticate(cls, username, password):
         """Authenticate user with username and password"""
         user = cls.objects(username=username).first()
-        if user and user.check_password(password):
+        if user and user.is_active and user.check_password(password):
             # Update last login
             user.last_login = datetime.now()
             user.save()

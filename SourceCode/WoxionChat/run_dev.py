@@ -65,6 +65,7 @@ def main():
     print("🚀 Đang khởi động Django Web Server tại http://127.0.0.1:8000...")
     django_process = subprocess.Popen(
         [venv_python, "manage.py", "runserver", "127.0.0.1:8000"],
+        env={**os.environ, "DJANGO_DEBUG": "true"},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1

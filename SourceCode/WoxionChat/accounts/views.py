@@ -6,7 +6,7 @@ from django.conf import settings
 from django.http import HttpResponseBadRequest
 from .forms import CustomUserCreationForm, LoginForm, UserUpdateForm, RoleChangeForm, PasswordChangeForm
 from .models import User, UserSession
-from .utils import get_current_user, create_user_session, logout_user
+from .utils import get_current_user, create_user_session, logout_user, require_own_username
 from .decorators import login_required, admin_required, user_required, role_required
 from .user_database_service import UserDatabaseService
 import secrets
@@ -16,6 +16,7 @@ import logging
 import re 
 # accounts/views.py
 
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -23,7 +24,6 @@ from rest_framework.permissions import IsAuthenticated
 
 # Thêm imports cho feedback system
 import requests
-import os
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
@@ -907,6 +907,14 @@ Bạn có muốn tôi tập trung vào khía cạnh nào cụ thể không?"""
 # User Database API Views
 class UserDatabaseAPIView(APIView):
     """API View for UserDatabase operations"""
+
+    def initial(self, request, *args, **kwargs):
+        """Users may only touch their own data; admins may touch and list everyone's."""
+        super().initial(request, *args, **kwargs)
+        user = require_own_username(request)
+        lists_everyone = request.method == 'GET' and not request.query_params.get('uploader_username')
+        if lists_everyone and not user.is_admin():
+            raise PermissionDenied("Chỉ quản trị viên được xem dữ liệu của mọi người dùng.")
     
     def get(self, request):
         """Get user database entries"""
@@ -1032,10 +1040,10 @@ class UserDatabaseAPIView(APIView):
             uploader_username = request.query_params.get('uploader_username')
             source_file = request.query_params.get('source_file')
             
-            if not uploader_username:
+            if not uploader_username or not source_file:
                 return Response({
                     'success': False,
-                    'message': 'uploader_username is required'
+                    'message': 'uploader_username and source_file are required'
                 }, status=status.HTTP_400_BAD_REQUEST)
             
             # Use the new search strategy method
@@ -1303,25 +1311,6 @@ def check_services_status():
 
 # Test endpoint without authentication - FOR DEBUGGING ONLY
 @csrf_exempt
-def test_user_database_view(request):
-    """Test view to check user database functionality without auth"""
-    # Simulate a user
-    class MockUser:
-        def __init__(self, username):
-            self.username = username
-    
-    mock_user = MockUser('testuser')
-    
-    context = {
-        'user': mock_user,
-        'file_id': None,
-        'file_content': None,
-        'file_title': None
-    }
-    
-    return render(request, 'accounts/chat_advanced.html', context)
-
-
 # ===== FEEDBACK SYSTEM VIEWS =====
 
 @login_required
@@ -1399,20 +1388,15 @@ def save_feedback_to_mongodb(user_id, session_id, answers, user):
     """
     try:
         # Cấu hình MongoDB (sử dụng cùng DB với Django)
-        MONGODB_ATLAS_SETTINGS = {
-            'CONNECTION_STRING': os.getenv('MONGODB_ATLAS_URI', 
-                'mongodb+srv://hieu:hieu@cluster0.yrpxm.mongodb.net/WoxionChat_db?retryWrites=true&w=majority'
-            ),
-            'DB_NAME': os.getenv('MONGODB_ATLAS_DB', 'WoxionChat_db'),
-        }
         
         # Kết nối MongoDB
-        client = MongoClient(MONGODB_ATLAS_SETTINGS['CONNECTION_STRING'])
-        db = client[MONGODB_ATLAS_SETTINGS['DB_NAME']]
+        client = MongoClient(settings.MONGODB_ATLAS_SETTINGS['CONNECTION_STRING'])
+        db = client[settings.MONGODB_ATLAS_SETTINGS['DB_NAME']]
         feedback_collection = db['feedback']
         
         # Tạo document feedback
         feedback_document = {
+            **answers,  # First, so that answers can never replace the fields below.
             "user_id": user_id,
             "username": user.username,
             "session_id": session_id,
@@ -1424,9 +1408,6 @@ def save_feedback_to_mongodb(user_id, session_id, answers, user):
                 "role": user.role
             }
         }
-        
-        # Thêm các câu trả lời vào document
-        feedback_document.update(answers)
         
         # Lưu vào MongoDB
         result = feedback_collection.insert_one(feedback_document)
@@ -1506,15 +1487,9 @@ def admin_feedback_view(request):
     
     try:
         # Kết nối MongoDB để lấy feedback data
-        MONGODB_ATLAS_SETTINGS = {
-            'CONNECTION_STRING': os.getenv('MONGODB_ATLAS_URI', 
-                'mongodb+srv://hieu:hieu@cluster0.yrpxm.mongodb.net/WoxionChat_db?retryWrites=true&w=majority'
-            ),
-            'DB_NAME': os.getenv('MONGODB_ATLAS_DB', 'WoxionChat_db'),
-        }
         
-        client = MongoClient(MONGODB_ATLAS_SETTINGS['CONNECTION_STRING'])
-        db = client[MONGODB_ATLAS_SETTINGS['DB_NAME']]
+        client = MongoClient(settings.MONGODB_ATLAS_SETTINGS['CONNECTION_STRING'])
+        db = client[settings.MONGODB_ATLAS_SETTINGS['DB_NAME']]
         feedback_collection = db['feedback']
         
         # Lấy tất cả feedback, sắp xếp theo thời gian mới nhất

@@ -36,11 +36,11 @@ def submit_feedback():
 
     try:
         feedback_document = {
+            **answers,  # First, so that answers can never replace the fields below.
             "user_id": user_id,
             "session_id": session_id if session_id else f"session_{datetime.now().strftime('%Y%m%d%H%M%S')}",
             "timestamp": datetime.now(),
         }
-        feedback_document.update(answers)
 
         feedback_collection.insert_one(feedback_document)
         print(f"Feedback cho user {user_id} đã được lưu vào MongoDB.")

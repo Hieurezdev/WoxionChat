@@ -9,7 +9,6 @@ def process_login_gg(strategy, details, backend, user=None, *args, **kwargs):
     first_name = details.get('first_name') or (fullname.split(' ')[0] if fullname else '')
     last_name = details.get('last_name') or (' '.join(fullname.split(' ')[1:]) if fullname else '')
     username = email.split('@')[0] if email else ''
-    password = 'google_oauth2_default_password'
 
     mongo_user = User.objects(email=email).first()
     if not mongo_user and email:
@@ -21,7 +20,7 @@ def process_login_gg(strategy, details, backend, user=None, *args, **kwargs):
             is_active=True,
             is_verified=True,
         )
-        mongo_user.set_password(password)
+        mongo_user.set_password(None)  # No password login: Google is the only way in.
         mongo_user.save()
 
     # Tạo session custom cho user Google

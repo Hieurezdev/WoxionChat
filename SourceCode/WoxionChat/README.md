@@ -102,6 +102,16 @@ cp .env.example .env
 # Then manually edit `.env` with your API keys and settings
 ```
 
+Django does not start without these two:
+
+- `DJANGO_SECRET_KEY`: a random value, e.g. `python -c "import secrets; print(secrets.token_urlsafe(50))"`
+- `MONGODB_ATLAS_URI`: the MongoDB connection string
+
+`DJANGO_DEBUG=true` shows full error pages and serves CSS from `runserver`; use it on your own machine only
+(`run_dev.py` sets it). On a server, set `DJANGO_ALLOWED_HOSTS` to its host names, separated by commas.
+
+The agenticRAG service (port 5002) trusts the `user_id` it is sent. Never open this port to other machines.
+
 `MONGODB_ATLAS_DB` must be set. Django stores the document chunks in this database and the
 agenticRAG service searches it. The Atlas Search indexes below must exist in the same database:
 
@@ -155,7 +165,7 @@ Then access: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
    picks the column, filters and operation, in up to 4 steps that can build on each other. Questions about "my documents" get the real file list.
    After every 8 turns the conversation summary is updated from the previous one, so facts older than
    the last 10 turns stay known. It ends with the conversation ("New chat", or 1 hour without a message).
-4. **Answer:** streamed by `POST /chat/chat/stream`, with `[n]` citations and the cited passages as `sources`.
+4. **Answer:** streamed by `POST /chat/chat/stream` after the steps being run, with `[n]` citations and the cited passages as `sources`.
 
 Rebuild the chunks of all stored documents after a chunking change:
 

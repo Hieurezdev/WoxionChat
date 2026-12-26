@@ -7,7 +7,6 @@ from accounts.models import UserDatabase, DocumentProcessing
 from mongoengine import connect, disconnect
 import logging
 from datetime import datetime
-import re
 
 logger = logging.getLogger(__name__)
 
@@ -259,20 +258,13 @@ class UserDatabaseService:
                 except DocumentProcessing.DoesNotExist:
                     logger.info(f"🗑️ DATABASE DELETE: Strategy 1 - Not found")
             
-            # Strategy 2: Source file only (if not found in strategy 1)
-            if not document and source_file and source_file != 'unknown':
-                try:
-                    document = DocumentProcessing.objects.get(source_file=source_file)
-                    strategy_used = "Strategy 2: Source file only"
-                    logger.info(f"🗑️ DATABASE DELETE: {strategy_used} - Found")
-                except DocumentProcessing.DoesNotExist:
-                    logger.info(f"🗑️ DATABASE DELETE: Strategy 2 - Not found")
-            
             # Strategy 3: MongoDB ObjectId lookup (if source_file looks like ObjectId)
             if not document and source_file and len(source_file) == 24:
                 try:
                     from bson import ObjectId
-                    document = DocumentProcessing.objects.get(id=ObjectId(source_file))
+                    document = DocumentProcessing.objects.get(
+                        id=ObjectId(source_file), uploader_username=uploader_username
+                    )
                     strategy_used = "Strategy 3: MongoDB ObjectId lookup"
                     logger.info(f"🗑️ DATABASE DELETE: {strategy_used} - Found")
                 except (DocumentProcessing.DoesNotExist, Exception):
@@ -289,38 +281,6 @@ class UserDatabaseService:
                     logger.info(f"🗑️ DATABASE DELETE: {strategy_used} - Found")
                 except DocumentProcessing.DoesNotExist:
                     logger.info(f"🗑️ DATABASE DELETE: Strategy 4 - Not found")
-            
-            # Strategy 5: Regex partial matching
-            if not document and source_file and source_file != 'unknown':
-                try:
-                    regex_pattern = re.compile(re.escape(source_file), re.IGNORECASE)
-                    candidates = DocumentProcessing.objects.filter(
-                        uploader_username=uploader_username,
-                        source_file__regex=regex_pattern
-                    )
-                    if candidates:
-                        document = candidates.first()
-                        strategy_used = "Strategy 5: Regex partial matching"
-                        logger.info(f"🗑️ DATABASE DELETE: {strategy_used} - Found")
-                    else:
-                        logger.info(f"🗑️ DATABASE DELETE: Strategy 5 - Not found")
-                except Exception:
-                    logger.info(f"🗑️ DATABASE DELETE: Strategy 5 - Error")
-            
-            # Strategy 6: Fallback to any user document
-            if not document:
-                try:
-                    candidates = DocumentProcessing.objects.filter(
-                        uploader_username=uploader_username
-                    ).order_by('-created_at')
-                    if candidates:
-                        document = candidates.first()
-                        strategy_used = "Strategy 6: Fallback to any user document"
-                        logger.info(f"🗑️ DATABASE DELETE: {strategy_used} - Found")
-                    else:
-                        logger.info(f"🗑️ DATABASE DELETE: Strategy 6 - Not found")
-                except Exception:
-                    logger.info(f"🗑️ DATABASE DELETE: Strategy 6 - Error")
             
             if document:
                 # Found document, delete it
@@ -350,11 +310,8 @@ class UserDatabaseService:
                         'source_file': source_file,
                         'strategies_tried': [
                             'Strategy 1: Exact match (username + source_file)',
-                            'Strategy 2: Source file only',
                             'Strategy 3: MongoDB ObjectId lookup',
-                            'Strategy 4: Filename search in file_data',
-                            'Strategy 5: Regex partial matching',
-                            'Strategy 6: Fallback to any user document'
+                            'Strategy 4: Filename search in file_data'
                         ]
                     }
                 }

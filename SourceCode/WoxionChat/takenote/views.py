@@ -1,12 +1,12 @@
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
+from accounts.utils import require_user
 from .services import create_note, get_notes_by_user, get_note_by_id, update_note, delete_note
 
 @api_view(['GET'])
 def list_notes(request):
-    user = request.GET.get('user')
-    notes = get_notes_by_user(user)
+    notes = get_notes_by_user(require_user(request).username)
     data = [
         {
             'id': str(note.id),
@@ -23,21 +23,10 @@ def list_notes(request):
 
 @api_view(['POST'])
 def add_note(request):
-    # --- PHẦN CẢI TIẾN BẮT ĐẦU ---
+    # The owner always comes from the session, never from the request body.
+    user = require_user(request).username
 
-    # 1. Xác định người dùng một cách an toàn
-    user = request.data.get('user')
-    if not user and request.user.is_authenticated:
-        user = request.user.username
-    
-    # Nếu vẫn không có user, trả về lỗi rõ ràng
-    if not user:
-        return Response(
-            {'error': 'Không thể xác định người dùng. Yêu cầu cần có "user" hoặc một phiên đăng nhập hợp lệ.'}, 
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    # 2. Kiểm tra dữ liệu bắt buộc từ model (title)
+    # Kiểm tra dữ liệu bắt buộc từ model (title)
     title = request.data.get('title')
     if not title or not title.strip(): # Kiểm tra title có tồn tại và không phải là chuỗi trống
         return Response(
@@ -48,7 +37,6 @@ def add_note(request):
     # Lấy content, nếu không có thì mặc định là chuỗi rỗng
     content = request.data.get('content', '')
     is_pinned = request.data.get('is_pinned', False)
-    # --- PHẦN CẢI TIẾN KẾT THÚC ---
     
     # Dữ liệu đã hợp lệ, tiến hành tạo note
     note = create_note(user=user, title=title, content=content)
@@ -67,10 +55,11 @@ def add_note(request):
 
 @api_view(['PUT'])
 def edit_note(request, note_id):
+    user = require_user(request).username
     title = request.data.get('title')
     content = request.data.get('content')
     is_pinned = request.data.get('is_pinned')
-    note = update_note(note_id, title=title, content=content, is_pinned=is_pinned)
+    note = update_note(user, note_id, title=title, content=content, is_pinned=is_pinned)
     if note:
         data = {
             'id': str(note.id),
@@ -84,6 +73,6 @@ def edit_note(request, note_id):
 
 @api_view(['DELETE'])
 def remove_note(request, note_id):
-    if delete_note(note_id):
+    if delete_note(require_user(request).username, note_id):
         return Response({'success': True})
     return Response({'error': 'Note not found'}, status=status.HTTP_404_NOT_FOUND)

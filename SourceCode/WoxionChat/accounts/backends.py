@@ -8,7 +8,7 @@ class MongoUserBackend(BaseBackend):
         """Authenticate user with username and password"""
         try:
             user = User.objects(username=username).first()
-            if user and user.check_password(password):
+            if user and user.is_active and user.check_password(password):
                 return user
         except Exception:
             return None
@@ -17,6 +17,7 @@ class MongoUserBackend(BaseBackend):
     def get_user(self, user_id):
         """Get user by ID"""
         try:
-            return User.objects(id=user_id).first()
+            user = User.objects(id=user_id).first()
+            return user if user and user.is_active else None
         except Exception:
             return None 

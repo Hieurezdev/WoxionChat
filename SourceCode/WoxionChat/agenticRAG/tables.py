@@ -248,9 +248,10 @@ def run_query(table: Table, query: TableQuery) -> str:
     for condition in query.filters:
         selected &= _matching_rows(table, condition)
     rows = sorted(selected)
-    lines = [f"Số dòng đã dùng: {len(rows)} trên {table.row_count}."]
+    lines = [f"Đã xét toàn bộ {table.row_count} dòng của bảng."]
     if query.filters:
-        lines.append("Điều kiện: " + "; ".join(f"{f.column} {f.operator} {f.value}" for f in query.filters) + ".")
+        conditions = "; ".join(f"{f.column} {f.operator} {f.value}" for f in query.filters)
+        lines.append(f"Có {len(rows)} dòng khớp điều kiện: {conditions}.")
     if table.total_rows_skipped:
         lines.append(f"Đã bỏ {table.total_rows_skipped} dòng tổng có sẵn trong bảng để không cộng hai lần.")
     if not rows:

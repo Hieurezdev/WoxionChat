@@ -124,6 +124,28 @@ class LlmProxyTests(SimpleTestCase):
             tools._call_llm_proxy("câu hỏi")
         self.assertEqual(post.call_args.kwargs["json"]["chat_template_kwargs"], {"enable_thinking": False})
 
+    def test_only_temporary_failures_are_repeated(self):
+        def status(code: int) -> tools.requests.Response:
+            response = tools.requests.Response()
+            response.status_code = code
+            response._content = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+            return response
+
+        lost = tools.requests.ConnectionError()
+        for outcomes, calls, error in (
+            ([lost, status(503), status(200)], 3, None),
+            ([lost] * 9, tools.LLM_ATTEMPTS, tools.requests.ConnectionError),
+            ([status(503)] * 9, tools.LLM_ATTEMPTS, tools.requests.HTTPError),
+            ([status(401)] * 9, 1, tools.requests.HTTPError),
+            ([tools.requests.ReadTimeout()] * 9, 1, tools.requests.ReadTimeout),
+        ):
+            with patch.object(tools.requests, "post", side_effect=outcomes) as post, patch.object(tools.time, "sleep"):
+                if error:
+                    self.assertRaises(error, tools._call_llm_proxy, "câu hỏi")
+                else:
+                    self.assertEqual(tools._call_llm_proxy("câu hỏi"), "ok")
+            self.assertEqual(post.call_count, calls)
+
 
 class PlanQueryTests(SimpleTestCase):
     history = [HumanMessage(content="Phí của hợp đồng A?"), AIMessage(content="5%")]
@@ -179,8 +201,9 @@ class ChatTests(SimpleTestCase):
             response = client.post("/chat/stream", json={"message": "phí?", "user_id": "an"})
 
         events = [json.loads(line) for line in response.text.splitlines()]
-        self.assertEqual("".join(e["text"] for e in events[:-1]), "Phí là 5% [1]")
-        self.assertGreater(len(events), 2)
+        self.assertEqual([e["step"] for e in events[:3]], ["understand", "search", "write"])
+        self.assertEqual("".join(e["text"] for e in events[3:-1]), "Phí là 5% [1]")
+        self.assertGreater(len(events), 5)
         self.assertEqual((events[-1]["type"], events[-1]["response"]), ("done", "Phí là 5% [1]"))
         self.assertEqual(events[-1]["sources"][0]["page"], 3)
         saved = [m.content for m in self.memory.save_short_term_memory.call_args.args[1]]
@@ -239,6 +262,12 @@ class ChatTests(SimpleTestCase):
         self.assertIn("[1] (mine.xlsx | tài liệu người dùng | KẾT QUẢ CHÍNH XÁC)\nTổng: 30", prompt)
         self.assertIn(agent.TABLE_RULE, prompt)
         self.assertEqual(body["sources"][0]["content"], "Tổng: 30")
+
+    def test_unfinished_rule_only_with_an_unfinished_calculation(self):
+        for unfinished in (True, False):
+            state = {"input": "tổng?", "user_id": "an", "documents": [{**passage("a"), "is_unfinished": unfinished}]}
+            prompt = agent.build_answer_messages(state, "")[-1].content
+            self.assertEqual(agent.UNFINISHED_RULE in prompt, unfinished)
 
     def test_only_cited_sources_are_returned(self):
         client = self.client_for(GenericFakeChatModel(messages=iter([AIMessage(content="Có [7] và [2], xem [99]")])))
@@ -301,7 +330,8 @@ class TableQueryTests(SimpleTestCase):
         hanoi = {"column": "khu vực", "operator": "=", "value": "hà nội"}
         total = self.run_on(table, operation="sum", column="Doanh thu", filters=[hanoi])
         self.assertIn("Tổng Doanh thu: 2.000.000", total)
-        self.assertIn("2 trên 4", total)
+        self.assertIn("toàn bộ 4 dòng", total)
+        self.assertIn("Có 2 dòng khớp", total)
         self.assertIn("Đã bỏ 1 dòng tổng", total)
         september = {"column": "Tháng", "operator": ">=", "value": "9"}
         self.assertIn(": 750.000", self.run_on(table, operation="sum", column="Doanh thu", filters=[hanoi, september]))
@@ -380,13 +410,17 @@ class ToolTests(SimpleTestCase):
         self.assertIn("Tên, Giá", told[1])
         self.assertIn("Tổng Giá: 30", told[2])
 
-    def test_rounds_are_limited_and_results_survive_a_failed_round(self):
+    def test_unfinished_calculations_are_reported(self):
         results, llm = self.calculate(*[self.call()] * 10)
-        self.assertEqual((len(results), llm.call_count), (1, tools.MAX_TABLE_ROUNDS))
+        self.assertEqual(llm.call_count, tools.MAX_TABLE_ROUNDS)
+        self.assertIn("Tổng Giá: 30", results[0]["content"])
+        self.assertIn("hết 4 lượt", results[1]["content"])
         results, _ = self.calculate(self.call(), tools.requests.ConnectionError())
-        self.assertEqual(len(results), 1)
-        results, _ = self.calculate(*[self.call(column="Sai")] * 10)
-        self.assertIn("Không tính được", results[0]["content"])
+        self.assertIn("Tổng Giá: 30", results[0]["content"])
+        self.assertIn("mất kết nối", results[1]["content"])
+        results, _ = self.calculate(self.call(), self.call(column="Sai"), {"content": "XONG"})
+        self.assertIn("không có cột 'Sai'", results[1]["content"])
+        self.assertEqual(self.calculate(tools.requests.ConnectionError())[0], [])
 
     def test_no_llm_call_without_tables(self):
         with patch.object(tools, "_request_llm_proxy") as llm:

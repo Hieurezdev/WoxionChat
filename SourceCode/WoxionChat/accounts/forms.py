@@ -1,6 +1,6 @@
 from django import forms
 from django.core.exceptions import ValidationError
-from .models import User
+from .models import User, UserSession
 import re
 
 
@@ -413,6 +413,7 @@ class PasswordChangeForm(forms.Form):
             new_password = self.cleaned_data['new_password1']
             self.user.set_password(new_password)
             self.user.save()
+            UserSession.objects(user=self.user.username).delete()
             return True
         except Exception as e:
             print(f"Error saving new password: {e}")

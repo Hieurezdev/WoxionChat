@@ -331,8 +331,15 @@
         }
     });
 
+    const STEP_LABELS = {
+        understand: 'Understanding your question...',
+        search: 'Searching your documents...',
+        calculate: 'Calculating on your tables...',
+        write: 'Writing the answer...'
+    };
+
     // Read the answer: one JSON object per line. Returns the "done" event.
-    async function readAnswer(response, onToken) {
+    async function readAnswer(response, onStep, onToken) {
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = '';
         while (true) {
@@ -343,6 +350,7 @@
             for (const line of lines) {
                 const event = JSON.parse(line);
                 if (event.type === 'token') onToken(event.text);
+                else if (event.type === 'step') onStep(STEP_LABELS[event.step]);
                 else if (event.type === 'done') return event;
                 else throw new Error(event.error);
             }
@@ -407,7 +415,7 @@
                 <div class="assistant-title">WoxionChat</div>
             </div>
             <div class="assistant-content" aria-live="polite">
-                <p><i class="fas fa-spinner fa-spin" style="color: var(--brand-yellow);"></i> Searching your documents...</p>
+                <p><i class="fas fa-spinner fa-spin" style="color: var(--brand-yellow);"></i> <span class="answer-step">Sending your question...</span></p>
             </div>
         `;
         msgContainer.appendChild(assistantRow);
@@ -432,7 +440,9 @@
                 throw new Error(data.error || data.detail || `HTTP ${response.status}`);
             }
 
-            const data = await readAnswer(response, token => {
+            const data = await readAnswer(response, label => {
+                contentEl.querySelector('.answer-step').textContent = label;
+            }, token => {
                 partial += token;
                 contentEl.style.whiteSpace = 'pre-wrap';
                 contentEl.textContent = partial;
@@ -587,7 +597,7 @@
     async function loadStudioNotes() {
         const container = document.getElementById('savedNotesContainer');
         try {
-            const notes = await notesRequest(`?user=${encodeURIComponent(USERNAME)}`, 'GET');
+            const notes = await notesRequest('', 'GET');
             container.innerHTML = notes.length ? '' : '<p class="doc-subtext">No notes yet.</p>';
             notes.forEach(note => {
                 const card = document.createElement('div');
@@ -620,7 +630,7 @@
         }
         try {
             if (editingNoteId) await notesRequest(`${editingNoteId}/edit/`, 'PUT', { title, content });
-            else await notesRequest('add/', 'POST', { title, content, user: USERNAME });
+            else await notesRequest('add/', 'POST', { title, content });
             fillNoteForm({ id: null, title: '', content: '' });
             showNoteStatus('Saved.');
             loadStudioNotes();

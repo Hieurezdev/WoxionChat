@@ -2,12 +2,11 @@ import logging
 
 from mongoengine.errors import ValidationError as InvalidIdError
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import User
-from accounts.utils import get_current_user
+from accounts.utils import require_own_username
 from OCRfeature.models import UploadedFile
 from OCRfeature.services import OCRProcessingService
 
@@ -20,12 +19,7 @@ class SemanticChunkingAPIView(APIView):
     def initial(self, request, *args, **kwargs):
         """Users may only touch their own chunks; admins may touch any."""
         super().initial(request, *args, **kwargs)
-        user = get_current_user(request)
-        if not user:
-            raise NotAuthenticated("Bạn cần đăng nhập.")
-        requested = {request.query_params.get('uploader_username'), request.data.get('uploader_username')}
-        if requested - {None, user.username} and not user.is_admin():
-            raise PermissionDenied("Bạn không có quyền với tài liệu của người dùng khác.")
+        require_own_username(request)
 
     def get(self, request):
         """Return the chunk count of one document, or of every document of a user."""

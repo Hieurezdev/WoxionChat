@@ -5,13 +5,13 @@ from unittest.mock import MagicMock, patch
 
 import docx
 import openpyxl
-from django.test import SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase
 from PIL import Image
 from pptx import Presentation
 
 from SemanticChunking.services import split_markdown
 
-from . import services, vision_ocr
+from . import services, views, vision_ocr
 from .extractors import csv_to_markdown, docx_to_markdown, html_to_markdown, pptx_to_markdown, text_to_markdown, xlsx_to_markdown
 from .services import FileUploadService
 
@@ -130,3 +130,14 @@ class VisionOcrTests(SimpleTestCase):
         }
         with self.assertRaises(ValueError):
             vision_ocr._read_page(session, pages[0])
+
+
+class OcrStatusAccessTests(SimpleTestCase):
+    def test_status_needs_permission_for_the_result(self):
+        user = SimpleNamespace(username="an")
+        for view in (views.ocr_status, views.api_ocr_result):
+            for current, visible, expected in ((None, object(), 404), (user, None, 404), (user, object(), 200)):
+                with patch.object(views, "get_current_user", return_value=current), \
+                        patch.object(views.OCRResultFactory, "get_result_by_id", return_value=visible), \
+                        patch.object(views.OCRProcessingService, "get_processing_status", return_value={}):
+                    self.assertEqual(view(RequestFactory().get("/"), "1").status_code, expected)

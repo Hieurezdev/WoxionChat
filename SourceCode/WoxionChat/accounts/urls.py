@@ -24,7 +24,6 @@ urlpatterns = [
     path('demo-chat/', views.demo_chat_view, name='demo_chat'),
     path('chat/advanced/', views.chat_advanced_view, name='chat_advanced'),  # Advanced chat demo
     path('chat/history/', views.chat_history_view, name='chat_history'),
-    path('chat/test/', views.test_user_database_view, name='test_chat'),  # Test endpoint without auth
     path('chat/', routes.chat, name='normal_chat'),
     
     # APIs

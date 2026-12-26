@@ -11,28 +11,16 @@ import logging
 from .extractors import SUPPORTED_EXTENSIONS
 from .models import UploadedFile, OCRResultFactory
 from .services import FileUploadService, OCRProcessingService
-from accounts.models import User 
+from accounts.utils import get_current_user
 
 logger = logging.getLogger(__name__)
-
-def get_authenticated_user(request):
-    """Helper function to get authenticated user from session"""
-    if not request.session.get('is_authenticated'):
-        return None
-    
-    username = request.session.get('username')
-    if not username:
-        return None
-    
-    user = User.objects(username=username).first()
-    return user
 
 def ocr_home(request):
     """OCR feature home view - redirect to documents list"""
     return redirect('OCRfeature:list_files')
     try:
         # Get authenticated user from session
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         
         # Mock data for unauthenticated users
         if not user:
@@ -98,27 +86,11 @@ def upload_file(request):
     """Upload file view"""
     if request.method == 'POST':
         try:
-            # Check session-based authentication instead of Django auth
-            if not request.session.get('is_authenticated'):
+            user = get_current_user(request)
+            if not user:
                 if request.headers.get('Content-Type', '').startswith('application/json'):
                     return JsonResponse({'success': False, 'error': 'Bạn cần đăng nhập để upload file.'}, status=401)
                 messages.error(request, 'Bạn cần đăng nhập để upload file.')
-                return render(request, 'OCRfeature/upload.html')
-            
-            # Get user from session
-            username = request.session.get('username')
-            if not username:
-                if request.headers.get('Content-Type', '').startswith('application/json'):
-                    return JsonResponse({'success': False, 'error': 'Phiên đăng nhập không hợp lệ.'}, status=401)
-                messages.error(request, 'Phiên đăng nhập không hợp lệ.')
-                return render(request, 'OCRfeature/upload.html')
-            
-            # Get MongoDB user
-            user = User.objects(username=username).first()
-            if not user:
-                if request.headers.get('Content-Type', '').startswith('application/json'):
-                    return JsonResponse({'success': False, 'error': 'Không tìm thấy thông tin người dùng.'}, status=404)
-                messages.error(request, 'Không tìm thấy thông tin người dùng.')
                 return render(request, 'OCRfeature/upload.html')
             
             title = request.POST.get('title', '').strip()
@@ -171,7 +143,7 @@ def upload_file(request):
 def list_files(request):
     """List user's files"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             return render(request, 'OCRfeature/file_list.html', {'files': []})
             
@@ -190,7 +162,7 @@ def list_files(request):
 def file_detail(request, file_id):
     """File detail view with OCR results"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             raise Http404("Bạn cần đăng nhập để xem file.")
         logger.info("You've signed in!")
@@ -231,7 +203,7 @@ def file_detail(request, file_id):
 def process_ocr(request, file_id):
     """Process OCR for file - ✅ UPDATED: Sử dụng session authentication"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             messages.error(request, 'Bạn cần đăng nhập để xử lý OCR.')
             return redirect('OCRfeature:ocr_home')
@@ -278,7 +250,7 @@ def process_ocr(request, file_id):
 def delete_file(request, file_id):
     """Xóa file và tất cả các kết quả OCR liên quan"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             messages.error(request, 'Bạn cần đăng nhập để xóa file.')
             return redirect('OCRfeature:ocr_home')
@@ -327,7 +299,7 @@ def delete_file(request, file_id):
 def download_file(request, file_id):
     """Download file - ✅ UPDATED: Sử dụng session authentication"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             messages.error(request, 'Bạn cần đăng nhập để tải file.')
             return redirect('OCRfeature:ocr_home')
@@ -359,7 +331,7 @@ def download_file(request, file_id):
 def ocr_result_detail(request, result_id):
     """OCR result detail view - ✅ UPDATED: Sử dụng OCRResultFactory"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             raise Http404("Bạn cần đăng nhập.")
             
@@ -384,6 +356,9 @@ def ocr_result_detail(request, result_id):
 def ocr_status(request, result_id):
     """OCR status endpoint"""
     try:
+        user = get_current_user(request)
+        if not user or not OCRResultFactory.get_result_by_id(result_id, user):
+            return JsonResponse({'error': 'OCR result not found'}, status=404)
         result_data = OCRProcessingService.get_processing_status(result_id)
         return JsonResponse(result_data)
     except Exception as e:
@@ -396,7 +371,7 @@ def ocr_status(request, result_id):
 def api_upload_file(request):
     """API endpoint for file upload - ✅ UPDATED: Sử dụng session authentication"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             return JsonResponse({'error': 'Authentication required'}, status=401)
         
@@ -430,7 +405,7 @@ def api_upload_file(request):
 def api_process_ocr(request, file_id):
     """API endpoint to process OCR - ✅ UPDATED: Sử dụng session authentication"""
     try:
-        user = get_authenticated_user(request)
+        user = get_current_user(request)
         if not user:
             return JsonResponse({'error': 'Authentication required'}, status=401)
             
@@ -451,9 +426,4 @@ def api_process_ocr(request, file_id):
 
 def api_ocr_result(request, result_id):
     """API endpoint for OCR result - ✅ UPDATED: Includes collection info"""
-    try:
-        result_data = OCRProcessingService.get_processing_status(result_id)
-        return JsonResponse(result_data)
-    except Exception as e:
-        logger.error(f"API OCR result error: {e}")
-        return JsonResponse({'error': str(e)}, status=500)
+    return ocr_status(request, result_id)

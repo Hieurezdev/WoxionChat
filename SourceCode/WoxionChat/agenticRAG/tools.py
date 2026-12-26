@@ -1,6 +1,8 @@
 import os
 import logging
+import random
 import re
+import time
 import unicodedata
 from typing import List, Dict, Any, Sequence, TypedDict
 from langchain.agents import tool
@@ -19,6 +21,27 @@ from .db import read_file
 from .tables import TABLE_EXTENSIONS, Table, TableQuery, TableQueryError, describe_table, load_tables, run_query
 
 logger = logging.getLogger(__name__)
+
+LLM_ATTEMPTS = 3
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _post_with_retry(url: str, headers: Dict[str, str], data: Dict[str, Any]) -> requests.Response:
+    """POST, trying again after a lost connection or an overloaded server.
+
+    A read timeout is not repeated: it already cost two minutes, longer than the web app waits.
+    """
+    for attempt in range(1, LLM_ATTEMPTS):
+        try:
+            response = requests.post(url, headers=headers, json=data, timeout=120)
+            if response.status_code not in RETRYABLE_STATUS:
+                return response
+            reason = f"status {response.status_code}"
+        except requests.ConnectionError as error:
+            reason = type(error).__name__
+        logger.warning("LLM proxy call failed, trying again", extra={"attempt": attempt, "reason": reason})
+        time.sleep(2 ** (attempt - 1) + random.random())
+    return requests.post(url, headers=headers, json=data, timeout=120)
 
 
 def _call_llm_proxy(prompt: str, temperature: float = 0.1, thinking: bool = False) -> str:
@@ -46,7 +69,7 @@ def _request_llm_proxy(
             "temperature": temperature,
             **extra,
         }
-        response = requests.post(url, headers=headers, json=data, timeout=120)
+        response = _post_with_retry(url, headers, data)
         if response.status_code != 200:
             logger.error(f"LLM proxy returned error status {response.status_code}: {response.text}")
         response.raise_for_status()
@@ -366,17 +389,20 @@ Khi đã đủ kết quả, hoặc câu hỏi không cần tính toán, hoặc k
     }}
     messages: List[Dict[str, Any]] = [{"role": "user", "content": prompt}]
     results: Dict[str, dict] = {}  # by content: a repeated calculation is one source
-    failure: dict | None = None
+    problem = ""  # why the calculation may be unfinished
     for _ in range(MAX_TABLE_ROUNDS):
         try:
             message = _request_llm_proxy(messages, 0, False, {"tools": [schema]})
         except requests.RequestException as error:
             safe_log_error(f"Choosing a table calculation failed: {error}")
+            if len(messages) > 1:
+                problem = "mất kết nối với AI giữa chừng"
             break
         calls = message.get("tool_calls") or []
         if not calls:
             break
         messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+        errors: List[str] = []  # of this round only: the next one may correct them
         for call in calls:
             try:
                 source = _run_table_call(call["function"]["arguments"], offered)
@@ -384,11 +410,18 @@ Khi đã đủ kết quả, hoặc câu hỏi không cần tính toán, hoặc k
                 content = source["content"]
             except ValueError as error:  # Also bad arguments: the LLM reads the reason and tries again.
                 content = f"Không tính được: {error}"
-                failure = {"title": "Tính toán trên bảng", "content": content, "is_user_document": True, "is_exact": True}
+                errors.append(content)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
-    if not results and failure:
-        return [failure]
-    return list(results.values())
+        problem = "; ".join(errors)
+    else:
+        problem = problem or f"đã dùng hết {MAX_TABLE_ROUNDS} lượt tính"
+    sources = list(results.values())
+    if problem:
+        sources.append({
+            "title": "Tính toán trên bảng", "content": f"Phần tính toán có thể chưa hoàn tất: {problem}.",
+            "is_user_document": True, "is_unfinished": True,
+        })
+    return sources
 
 
 def _run_table_call(arguments: str, offered: Dict[str, tuple[dict, Table]]) -> dict:
