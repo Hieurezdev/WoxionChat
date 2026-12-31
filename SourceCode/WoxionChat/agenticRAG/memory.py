@@ -1,8 +1,9 @@
 import json
 import logging
 import time
+import uuid
 from typing import List, Dict, Optional, Any
-from datetime import datetime, timedelta
+from datetime import datetime
 import redis
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
 from .config import get_settings
@@ -67,6 +68,8 @@ class MemoryManager:
                 get_settings().SHORT_TERM_MEMORY_TTL,
                 json.dumps(messages_data)
             )
+            # The conversation lasts as long as its messages.
+            self.redis_client.expire(f"conversation:{user_id}", get_settings().SHORT_TERM_MEMORY_TTL)
             
             logger.info(f"Saved {len(messages_data)} messages to short-term memory for user {user_id}")
             return True
@@ -107,123 +110,19 @@ class MemoryManager:
     def clear_short_term_memory(self, user_id: str) -> bool:
         """Clear short-term memory for a user."""
         try:
-            key = f"short_term:{user_id}"
-            self.redis_client.delete(key)
+            self.redis_client.delete(f"short_term:{user_id}", f"conversation:{user_id}")
             logger.info(f"Cleared short-term memory for user {user_id}")
             return True
         except Exception as e:
             logger.error(f"Error clearing short-term memory for user {user_id}: {e}")
             return False
     
-    def get_short_term_memory_ttl(self, user_id: str) -> int:
-        """Get remaining TTL of short-term memory in seconds."""
-        try:
-            key = f"short_term:{user_id}"
-            ttl = self.redis_client.ttl(key)
-            return ttl if ttl > 0 else 0
-        except Exception as e:
-            logger.error(f"Error getting TTL for user {user_id}: {e}")
-            return 0
-    
-    def auto_migrate_old_memory(self, user_id: str) -> bool:
-        """Auto-migrate short-term memory to long-term if TTL > 2 hours."""
-        try:
-            # Check if short-term memory exists
-            key = f"short_term:{user_id}"
-            data = self.redis_client.get(key)
-            
-            if not data:
-                return True  # No memory to migrate
-            
-            # Get remaining TTL
-            ttl_remaining = self.get_short_term_memory_ttl(user_id)
-            original_ttl = get_settings().SHORT_TERM_MEMORY_TTL
-            memory_age = original_ttl - ttl_remaining
-            
-            # If memory is older than 2 hours (7200 seconds), migrate
-            if memory_age > 7200:  # 2 hours
-                logger.info(f"Auto-migrating old memory for user {user_id} (age: {memory_age}s)")
-                
-                # Load short-term messages
-                messages = self.load_short_term_memory(user_id)
-                
-                if messages:
-                    # Prepare messages for AI summarization
-                    message_contents = []
-                    for msg in messages:
-                        if isinstance(msg, (HumanMessage, AIMessage)) and len(msg.content.strip()) > 15:
-                            # Skip context messages and system messages
-                            content = msg.content.strip()
-                            if not content.startswith("Reference context:") and "Validation" not in content:
-                                if len(content) > 150:
-                                    content = content[:150] + "..."
-                                message_contents.append(content)
-                    
-                    if message_contents and len(message_contents) >= 2:
-                        try:
-                            # Use AI summarization tool for better quality
-                            from .tools import summarize_conversation
-                            
-                            # Get user preferences for context
-                            user_preferences = self.get_user_preferences(user_id)
-                            
-                            # Call AI summarization
-                            summary = summarize_conversation.invoke({
-                                "messages": message_contents[-10:],  # Last 10 relevant messages
-                                "user_preferences": user_preferences
-                            })
-                            
-                            if summary and len(summary.strip()) > 20 and not summary.startswith("Lỗi"):
-                                # Save AI-generated summary
-                                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-                                conversation_id = f"auto_migrate_{timestamp}"
-                                
-                                success = self.save_conversation_summary(user_id, summary.strip(), conversation_id)
-                                
-                                if success:
-                                    # Clear short-term memory after successful migration
-                                    self.clear_short_term_memory(user_id)
-                                    logger.info(f"Auto-migrated with AI summary for user {user_id}: {summary[:100]}...")
-                                    return True
-                                else:
-                                    logger.warning(f"Failed to save AI summary for user {user_id}")
-                                    # Fall back to simple summary
-                                    raise Exception("Failed to save AI summary")
-                            else:
-                                logger.warning(f"Poor AI summary quality, falling back to simple summary")
-                                raise Exception("Poor summary quality")
-                                
-                        except Exception as ai_error:
-                            logger.warning(f"AI summarization failed for auto-migration: {ai_error}")
-                            
-                            # Fallback to simple summary
-                            auto_summary = f"Auto-migrated conversation: {'; '.join(message_contents[-5:])}"
-                            
-                            # Save simple summary
-                            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-                            conversation_id = f"auto_migrate_simple_{timestamp}"
-                            
-                            success = self.save_conversation_summary(user_id, auto_summary, conversation_id)
-                            
-                            if success:
-                                # Clear short-term memory after successful migration
-                                self.clear_short_term_memory(user_id)
-                                logger.info(f"Auto-migrated with simple summary for user {user_id}")
-                                return True
-                            else:
-                                logger.error(f"Failed to save even simple summary for user {user_id}")
-                                return False
-                    
-                logger.info(f"No meaningful content to migrate for user {user_id}")
-                return True
-            
-            logger.debug(f"Memory for user {user_id} is recent (age: {memory_age}s), no migration needed")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Error in auto-migration for user {user_id}: {e}")
-            return False
-    
+    def get_conversation_id(self, user_id: str) -> str:
+        """Id of the running conversation. A new one starts when the short-term memory is cleared or expires."""
+        key = f"conversation:{user_id}"
+        self.redis_client.set(key, uuid.uuid4().hex, nx=True, ex=get_settings().SHORT_TERM_MEMORY_TTL)
+        return self.redis_client.get(key)
+
     # Long-term Memory Methods
     def save_long_term_memory(self, user_id: str, memory_type: str, data: Dict[str, Any]) -> bool:
         """Save data to long-term memory."""
@@ -321,7 +220,7 @@ class MemoryManager:
     
     # Conversation Summary Methods
     def save_conversation_summary(self, user_id: str, summary: str, conversation_id: str = None) -> bool:
-        """Save conversation summary to long-term memory."""
+        """Save the summary of a conversation, replacing the earlier summary of the same conversation."""
         summary_data = {
             'summary': summary,
             'conversation_id': conversation_id or f"conv_{int(time.time())}",
@@ -330,6 +229,9 @@ class MemoryManager:
         
         # Get existing summaries
         existing_summaries = self.load_long_term_memory(user_id, 'conversation_summaries') or []
+        existing_summaries = [
+            item for item in existing_summaries if item.get('conversation_id') != summary_data['conversation_id']
+        ]
         existing_summaries.append(summary_data)
         
         # Keep only recent summaries (max 50)
@@ -343,6 +245,14 @@ class MemoryManager:
         summaries = self.load_long_term_memory(user_id, 'conversation_summaries') or []
         return summaries[-limit:] if summaries else []
     
+    def is_summary_due(self, user_id: str) -> bool:
+        """Count one conversation turn; true on every SUMMARY_EVERY_TURNS-th turn."""
+        settings = get_settings()
+        key = f"turns:{user_id}"
+        turns = self.redis_client.incr(key)
+        self.redis_client.expire(key, settings.LONG_TERM_MEMORY_TTL)
+        return turns % settings.SUMMARY_EVERY_TURNS == 0
+
     # User Preferences Methods
     def save_user_preferences(self, user_id: str, preferences: Dict[str, Any]) -> bool:
         """Save user preferences to long-term memory."""
@@ -353,20 +263,6 @@ class MemoryManager:
         return self.load_long_term_memory(user_id, 'user_preferences') or {}
     
     # Context Methods
-    def save_user_context(self, user_id: str, context: str, context_type: str = 'general') -> bool:
-        """Save important context information."""
-        context_data = {
-            'context': context,
-            'type': context_type,
-            'timestamp': datetime.now().isoformat()
-        }
-        return self.save_long_term_memory(user_id, f'context_{context_type}', context_data)
-    
-    def get_user_context(self, user_id: str, context_type: str = 'general') -> Optional[str]:
-        """Get user context information."""
-        context_data = self.load_long_term_memory(user_id, f'context_{context_type}')
-        return context_data.get('context') if context_data else None
-    
     # Health Check
     def health_check(self) -> Dict[str, Any]:
         """Check Redis connection and return status."""
@@ -389,4 +285,4 @@ class MemoryManager:
             return {
                 'status': 'unhealthy',
                 'error': str(e)
-            } 
+            }

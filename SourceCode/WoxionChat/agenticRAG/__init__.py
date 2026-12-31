@@ -2,22 +2,11 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings, load_environment
 from .db import init_db
 from .agent import create_agent_graph
-from .models import ModelRegistry
 from .routes import router
-from .tools import (
-    summarize_conversation,
-    find_document_from_user,
-    find_document_from_admin,
-    find_documents_parallel,
-    rerank_documents,
-    direct_response,
-    classify_query_type,
-)
 from langchain_openai import ChatOpenAI
 
 # Module-level state shared across requests
@@ -59,10 +48,9 @@ async def lifespan(app: FastAPI):
         logger.error(f"Database initialisation failed: {e}")
         raise
 
-    # ── LangChain LLMs + ModelRegistry + Agent graph ─────────────────────────────────
+    # ── LangChain LLM + Agent graph ─────────────────────────────────
     try:
-        # 1. LLM Proxy (Qwen)—used for RAG answering and tool-calls
-        gemini_llm = ChatOpenAI(
+        llm = ChatOpenAI(
             model=settings.PROXY_MODEL,
             base_url=settings.PROXY_BASE_URL,
             api_key=settings.PROXY_API_KEY,
@@ -73,32 +61,8 @@ async def lifespan(app: FastAPI):
         )
         logger.info(f"Proxy LLM initialised: {settings.PROXY_MODEL} @ {settings.PROXY_BASE_URL}")
 
-        # 2. Local/self-hosted model via OpenAI-compatible endpoint
-        local_llm = ChatOpenAI(
-            model=settings.LOCAL_LLM_MODEL,
-            base_url=settings.LOCAL_LLM_BASE_URL,
-            api_key=settings.LOCAL_LLM_API_KEY,
-            temperature=0.3,
-            max_tokens=None,
-            timeout=120,
-            max_retries=2,
-        )
-        logger.info(f"Local LLM initialised: {settings.LOCAL_LLM_MODEL} @ {settings.LOCAL_LLM_BASE_URL}")
-
-        model_registry = ModelRegistry(gemini=gemini_llm, local=local_llm)
-
-        tools = [
-            summarize_conversation,
-            find_document_from_user,
-            find_document_from_admin,
-            find_documents_parallel,
-            rerank_documents,
-            direct_response,
-            classify_query_type,
-        ]
-        # Chạy ở chế độ SINGLE-MODEL (chỉ dùng Proxy LLM) để demo theo yêu cầu
-        _agent_graph = create_agent_graph(gemini_llm, tools)
-        logger.info("LangGraph agent compiled (single-model: proxy).")
+        _agent_graph = create_agent_graph(llm)
+        logger.info("LangGraph agent compiled.")
     except Exception as e:
         logger.error(f"Agent graph creation failed: {e}")
         raise
@@ -114,14 +78,6 @@ def create_app() -> FastAPI:
         title="WoxionChat agenticRAG",
         version="1.0.0",
         lifespan=lifespan,
-    )
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
     )
 
     app.include_router(router)

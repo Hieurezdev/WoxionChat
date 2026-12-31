@@ -10,7 +10,8 @@ services:
     dns:
       - 8.8.8.8
       - 1.1.1.1
-    command: python manage.py runserver 0.0.0.0:8000
+    # --insecure: phục vụ CSS/JS khi DJANGO_DEBUG tắt
+    command: python manage.py runserver 0.0.0.0:8000 --insecure
     volumes:
       - .:/app
       - ../ace:/ace
@@ -34,7 +35,8 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     environment:
-      # Lắng nghe ở 0.0.0.0 để có thể truy cập được từ bên ngoài container
+      # 0.0.0.0 để container web gọi được. Dịch vụ này tin user_id được gửi tới,
+      # nên không được mở cổng ra máy chủ: chỉ Django (đã kiểm tra đăng nhập) được gọi.
       - FASTAPI_HOST=0.0.0.0
       - FASTAPI_PORT=5002
     command: python run.py
@@ -42,8 +44,6 @@ services:
       - .:/app
       - ../ace:/ace
       - ~/.cache/huggingface:/root/.cache/huggingface
-    ports:
-      - "5002:5002"
     env_file:
       - .env
     restart: unless-stopped

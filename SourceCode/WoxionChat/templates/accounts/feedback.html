@@ -112,7 +112,7 @@ async function handleFeedbackSubmit(e) {
             body: JSON.stringify({
                 user_id: user_id,
                 session_id: session_id,
-                survey_data: {
+                answers: {
                     satisfaction: satisfaction,
                     ocr_accuracy: ocr_accuracy,
                     comments: comments

@@ -148,10 +148,7 @@ async function toggleStatus(username) {
 }
 
 function showAlert(msg, type) {
-    const box = document.getElementById('usersAlertBox');
-    box.style.display = 'flex';
-    box.className = 'woxion-alert ' + type;
-    box.innerHTML = `<i class="fas fa-exclamation-circle"></i> <span>${msg}</span>`;
+    showAlertBox(document.getElementById('usersAlertBox'), type, msg);
 }
 </script>
 {% endblock %}

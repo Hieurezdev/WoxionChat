@@ -9,11 +9,8 @@ def create_note(user, title, content, is_pinned=False):
 def get_notes_by_user(user):
     return Notetaking.objects(user=user).order_by('-is_pinned','-created_at')
 
-def get_note_by_id(note_id):
-    return Notetaking.objects(id=note_id).first()
-
-def update_note(note_id, title=None, content=None, is_pinned=None):
-    note = Notetaking.objects(id=note_id).first()
+def update_note(user, note_id, title=None, content=None, is_pinned=None):
+    note = Notetaking.objects(id=note_id, user=user).first()
     if note:
         if title is not None:
             note.title = title
@@ -25,8 +22,8 @@ def update_note(note_id, title=None, content=None, is_pinned=None):
         note.save()
     return note
 
-def delete_note(note_id):
-    note = Notetaking.objects(id=note_id).first()
+def delete_note(user, note_id):
+    note = Notetaking.objects(id=note_id, user=user).first()
     if note:
         note.delete()
         return True

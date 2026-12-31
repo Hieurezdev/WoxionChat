@@ -16,9 +16,10 @@
     
     <!-- Marked.js for markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked@9.1.6/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
     
     <!-- Woxion Modern Theme CSS -->
-    <link rel="stylesheet" href="{% static 'css/woxion.css' %}?v=20261120_v5">
+    <link rel="stylesheet" href="{% static 'css/woxion.css' %}?v=20261225_v6">
     
     {% block extra_css %}{% endblock %}
 </head>
@@ -91,10 +92,6 @@
             <div class="sidebar-section-title">Recent</div>
             <ul class="recent-chats-list" id="sidebarRecentChats">
                 <!-- Dynamically populated from localStorage -->
-                <li><a href="{% url 'chat_advanced' %}" class="recent-chat-link">Vendor agreement termination...</a></li>
-                <li><a href="{% url 'chat_advanced' %}" class="recent-chat-link">Handbook PTO policy summary</a></li>
-                <li><a href="{% url 'chat_advanced' %}" class="recent-chat-link">Compare retention policies</a></li>
-                <li><a href="{% url 'chat_advanced' %}" class="recent-chat-link">Board minutes action items</a></li>
             </ul>
 
             <!-- Sidebar Bottom Footer -->
@@ -204,6 +201,39 @@
             return cookieValue;
         }
 
+        function escapeHtml(str) {
+            return String(str).replace(/[&<>"']/g, m => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
+            }[m]));
+        }
+
+        // Documents and answers are untrusted: never put marked output in the page directly.
+        function renderMarkdown(text) {
+            return DOMPurify.sanitize(marked.parse(text));
+        }
+
+        function showAlertBox(box, type, message) {
+            box.style.display = 'flex';
+            box.className = 'woxion-alert ' + type;
+            box.textContent = message;
+        }
+
+        // Recent questions of this user, kept in this browser only.
+        const RECENT_CHATS_KEY = "woxion_recent_chats:{{ request.session.username|default:''|escapejs }}";
+
+        function woxionRecentChats() {
+            try {
+                return JSON.parse(localStorage.getItem(RECENT_CHATS_KEY)) || [];
+            } catch (e) {
+                console.error('Unreadable recent chats:', e);
+                return [];
+            }
+        }
+
+        function askAgainUrl(chat) {
+            return "{% url 'chat_advanced' %}?prompt=" + encodeURIComponent(chat.question);
+        }
+
         // Sidebar Collapse Toggle
         document.addEventListener('DOMContentLoaded', function() {
             const sidebar = document.getElementById('appSidebar');
@@ -269,26 +299,15 @@
                 const list = document.getElementById('sidebarRecentChats');
                 if (!list) return;
 
-                try {
-                    const saved = localStorage.getItem('woxion_recent_chats');
-                    if (saved) {
-                        const chats = JSON.parse(saved);
-                        if (Array.isArray(chats) && chats.length > 0) {
-                            list.innerHTML = '';
-                            chats.slice(0, 5).forEach(chat => {
-                                const li = document.createElement('li');
-                                const a = document.createElement('a');
-                                a.href = chat.url || "{% url 'chat_advanced' %}?session=" + encodeURIComponent(chat.id);
-                                a.className = 'recent-chat-link' + (chat.active ? ' active' : '');
-                                a.textContent = chat.title || 'Untitled conversation';
-                                li.appendChild(a);
-                                list.appendChild(li);
-                            });
-                        }
-                    }
-                } catch (e) {
-                    console.error('Error loading recent chats:', e);
-                }
+                woxionRecentChats().slice(0, 5).forEach(chat => {
+                    const li = document.createElement('li');
+                    const a = document.createElement('a');
+                    a.href = askAgainUrl(chat);
+                    a.className = 'recent-chat-link';
+                    a.textContent = chat.question;
+                    li.appendChild(a);
+                    list.appendChild(li);
+                });
             }
 
             loadSidebarRecentChats();
