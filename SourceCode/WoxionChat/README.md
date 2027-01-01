@@ -110,6 +110,8 @@ Django does not start without these two:
 `DJANGO_DEBUG=true` shows full error pages and serves CSS from `runserver`; use it on your own machine only
 (`run_dev.py` sets it). On a server, set `DJANGO_ALLOWED_HOSTS` to its host names, separated by commas.
 
+`PROXY_API_KEY` is the key of the LLM proxy. Chat and reading scanned files fail without it.
+
 The agenticRAG service (port 5002) trusts the `user_id` it is sent. Never open this port to other machines.
 
 `MONGODB_ATLAS_DB` must be set. Django stores the document chunks in this database and the

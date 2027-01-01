@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     GOOGLE_CSE_ID: str = ""
 
     # LLM Proxy Configuration
-    PROXY_API_KEY: str = "458d41f783134eb3715cc8f371af8351"
+    PROXY_API_KEY: str
     PROXY_BASE_URL: str = "http://171.226.10.154:8080/v1"
     PROXY_MODEL: str = "Qwen/Qwen4-35B-A3B"
 
@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         extra = "ignore"
+        hide_input_in_errors = True  # the error for a missing key would print the other secrets
 
 
 @lru_cache

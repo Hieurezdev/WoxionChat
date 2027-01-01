@@ -1,4 +1,5 @@
 import json
+import os
 import unicodedata
 from datetime import datetime
 from io import BytesIO
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from . import agent, db, memory, retrieval, routes, tables, tools, views
+from . import agent, config, db, memory, retrieval, routes, tables, tools, views
 
 
 def passage(doc_id: str, score: float = 0.9) -> dict:
@@ -114,6 +115,15 @@ class RequestedDocumentTests(SimpleTestCase):
         self.assertEqual(self.requested("tài liệu này", {"new": limit}), ["new"])
         self.assertEqual(self.requested("tài liệu này", {"new": limit + 1}), [])
         self.assertEqual(self.requested("tài liệu này", {"new": 0}), [])
+
+
+class SettingsTests(SimpleTestCase):
+    def test_missing_proxy_key_is_reported_without_other_secrets(self):
+        with patch.dict(os.environ, {"GOOGLE_API_KEY": "other-secret"}):
+            os.environ.pop("PROXY_API_KEY", None)
+            with self.assertRaisesRegex(ValueError, "PROXY_API_KEY") as caught:
+                config.Settings(_env_file=None)
+        self.assertNotIn("other-secret", str(caught.exception))
 
 
 class LlmProxyTests(SimpleTestCase):
